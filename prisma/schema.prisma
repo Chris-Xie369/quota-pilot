@@ -1,0 +1,88 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ============================================================
+// 默认：本地 SQLite 零配置运行（DATABASE_URL="file:./dev.db"）
+// 切 Supabase PostgreSQL 时，仅需改为：
+//   provider  = "postgresql"
+//   url       = env("DATABASE_URL") // Transaction Pooler URL
+//   directUrl = env("DIRECT_URL")   // Direct / Session URL
+// ============================================================
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id                         String      @id @default(uuid())
+  name                       String
+  emailHint                  String?
+  chromeProfile              String?
+  colorTag                   String      @default("#3B82F6")
+  planTier                   String      @default("AI Pro") // 'AI Pro' | 'AI Ultra' | 'AI Plus' | 'Custom'
+  ecosystemTagsJson          String      @default("[]")     // JSON string of string[]
+  billingDay                 Int?                           // 每月扣费日 (1-31)
+  monthlyCost                Float?
+  currency                   String?     @default("USD")    // 'USD' | 'CNY'
+  billingAlertDismissedCycle String?                        // 如 "2026-12"，当期已忽略扣费提醒
+  sortOrder                  Int         @default(0)
+  createdAt                  DateTime    @default(now())
+  updatedAt                  DateTime    @updatedAt
+
+  pools QuotaPool[]
+
+  @@index([sortOrder])
+}
+
+model QuotaPool {
+  id                   String    @id @default(uuid())
+  accountId            String
+  category             String    // 'gemini' | 'antigravity' | 'credits' | 'cloud_credit' | 'colab' | 'agent' | 'daily_feature' | 'custom'
+  layer                String    @default("core")   // 'core' | 'optional'
+  enabled              Boolean   @default(true)
+  name                 String
+  poolKey              String                       // 稳定唯一键，如 "gemini_web", "ag_gemini", "ag_claude", "flow_credits", "cloud_credit"
+  mode                 String                       // 'status' | 'numeric'
+
+  // 状态型字段
+  status               String?   @default("full")   // 'full' | 'half' | 'low' | 'limited'
+
+  // 数值型字段
+  remainingValue       Float?
+  totalValue           Float?
+  unit                 String?                      // "Credits" | "USD" | "次" | "CU"
+  quickStep            Float?                       // 主快捷扣减步长，如 50 / 1
+  quickStepSecondary   Float?                       // 次快捷扣减步长，如 100 / 5（为空时默认取 quickStep * 2）
+
+  // 刷新与倒计时规则
+  resetType            String    @default("rolling_cooldown") // 'rolling_cooldown' | 'daily' | 'monthly_day' | 'manual'
+  cooldownHours        Float?                       // 滚动冷却小时数，如 5 / 24
+  dailyResetTime       String?                      // 每日重置时刻，如 "00:00"
+  resetDayOfMonth      Int?                         // 每月清零日 (1-31)
+  nextResetAt          DateTime?
+
+  // 防浪费预警配置
+  alertDaysBeforeReset Int       @default(0)        // 月度清零类默认 5，其余默认 0
+  alertDismissedCycle  String?                      // 如 "2026-12"，本月已忽略/已处理
+
+  // 排序与更新来源（兼容 V2 自动同步）
+  sortOrder            Int       @default(0)
+  lastUpdatedBy        String    @default("manual") // 'manual' | 'api' | 'auto_reset'
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, poolKey])
+  @@index([accountId, sortOrder])
+  @@index([nextResetAt])
+}
+
+model AppSetting {
+  id                    String   @id @default("default")
+  defaultResetAlertDays Int      @default(5) // 月度清零预警提前天数
+  billingAlertDays      Int      @default(3) // 订阅扣费预警提前天数
+  expiringSoonHours     Int      @default(3) // 智能推荐「即将重置·优先用」时间窗（小时）
+  updatedAt             DateTime @updatedAt
+}
