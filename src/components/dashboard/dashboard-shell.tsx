@@ -48,6 +48,10 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
   const [viewMode, setViewMode] = React.useState<DashboardViewMode>("accounts");
   const [realOnly, setRealOnly] = React.useState(false);
   const [agyTargetId, setAgyTargetId] = React.useState<string>("");
+  const [agyPromptOpen, setAgyPromptOpen] = React.useState(false);
+  const [agyBindMode, setAgyBindMode] = React.useState<"existing" | "new_email">("existing");
+  const [agyNewEmail, setAgyNewEmail] = React.useState("");
+  const [agySyncing, setAgySyncing] = React.useState(false);
   const [collectorStatus, setCollectorStatus] =
     React.useState<CollectorStatusResponse | null>(null);
   const prevBusyRef = React.useRef(false);
@@ -236,13 +240,31 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
     }
   };
 
-  const handleSyncAgyAccount = async (account: AccountDto) => {
-    setNotice({ kind: "info", text: `正在读取本机 Antigravity 真实额度并绑定到「${account.name}」...` });
+  const boundAgyAccount = React.useMemo(() => {
+    const boundId = collectorStatus?.config.agyBoundAccountId;
+    if (!boundId) return null;
+    return data.accounts.find((a) => a.id === boundId) ?? null;
+  }, [collectorStatus?.config.agyBoundAccountId, data.accounts]);
+
+  const executeAgySync = async (payload: {
+    accountId?: string;
+    accountEmail?: string;
+    label: string;
+  }) => {
+    setAgySyncing(true);
+    setNotice({
+      kind: "info",
+      text: `正在读取本机 Antigravity 真实额度并写入「${payload.label}」...`,
+    });
     try {
       const res = await fetch("/api/collector/agy-sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accountId: account.id, bindAsActive: true }),
+        body: JSON.stringify({
+          ...(payload.accountId ? { accountId: payload.accountId } : {}),
+          ...(payload.accountEmail ? { accountEmail: payload.accountEmail } : {}),
+          bindAsActive: true,
+        }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -252,14 +274,24 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
         });
         return;
       }
+      setAgyPromptOpen(false);
+      setAgyNewEmail("");
       await Promise.all([refreshDashboard(), fetchCollectorStatus()]);
       setNotice({
         kind: "info",
-        text: `已将本机 Antigravity 真实额度同步到「${account.name}」：${json.summary}`,
+        text: `已将本机 Antigravity 真实额度同步到「${json.account?.name || payload.label}」：${json.summary}`,
       });
     } catch {
       setNotice({ kind: "error", text: "调用本机 Antigravity 同步失败" });
+    } finally {
+      setAgySyncing(false);
     }
+  };
+
+  const handleOpenAgyPromptForAccount = (account: AccountDto) => {
+    setAgyBindMode("existing");
+    setAgyTargetId(account.id);
+    setAgyPromptOpen(true);
   };
 
   const triggerAutoReset = React.useCallback(async () => {
@@ -792,47 +824,163 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {collectorStatus?.agyAvailability?.available &&
-              data.accounts.length > 0 ? (
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2 py-0.5">
-                  {data.accounts.length > 1 ? (
-                    <select
-                      aria-label="选择绑定 Antigravity 的账号"
-                      value={agyTargetId}
-                      onChange={(e) => setAgyTargetId(e.target.value)}
-                      className="min-h-[36px] sm:min-h-[28px] bg-transparent text-xs font-medium text-[var(--foreground)] focus:outline-none"
+              {collectorStatus?.agyAvailability?.available ? (
+                boundAgyAccount ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-0.5">
+                    <button
+                      type="button"
+                      disabled={agySyncing}
+                      onClick={() =>
+                        void executeAgySync({
+                          accountId: boundAgyAccount.id,
+                          label: boundAgyAccount.name,
+                        })
+                      }
+                      className="inline-flex min-h-[36px] sm:min-h-[28px] items-center gap-1 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:underline disabled:opacity-50 cursor-pointer"
                     >
-                      {data.accounts.map((acc) => (
-                        <option
-                          key={acc.id}
-                          value={acc.id}
-                          className="bg-[var(--card)] text-[var(--foreground)]"
-                        >
-                          {acc.name}
-                        </option>
-                      ))}
-                    </select>
-                  ) : null}
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>同步 Antigravity（{boundAgyAccount.name}）</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={agySyncing}
+                      onClick={() => {
+                        setAgyBindMode("existing");
+                        setAgyTargetId(boundAgyAccount.id);
+                        setAgyPromptOpen((prev) => !prev);
+                      }}
+                      className="text-[11px] text-[var(--muted-foreground)] underline underline-offset-2 hover:text-[var(--foreground)] cursor-pointer"
+                    >
+                      换绑
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
+                    disabled={agySyncing}
                     onClick={() => {
-                      const target =
-                        data.accounts.find((a) => a.id === agyTargetId) ??
-                        data.accounts[0];
-                      if (target) void handleSyncAgyAccount(target);
+                      setAgyBindMode(
+                        data.accounts.length > 0 ? "existing" : "new_email",
+                      );
+                      setAgyPromptOpen((prev) => !prev);
                     }}
-                    className="inline-flex min-h-[36px] sm:min-h-[28px] items-center gap-1 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+                    className="inline-flex min-h-[36px] sm:min-h-[30px] items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 disabled:opacity-50 cursor-pointer"
                   >
                     <Zap className="h-3.5 w-3.5" />
                     <span>同步本机 Antigravity</span>
                   </button>
-                </div>
+                )
               ) : null}
               <span className="hidden text-[11px] text-[var(--muted-foreground)] md:inline">
                 点击行内快速校准
               </span>
             </div>
           </div>
+
+          {agyPromptOpen ? (
+            <div className="space-y-3 rounded-xl border border-violet-500/40 bg-violet-500/10 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-violet-900 dark:text-violet-100">
+                  请确认本机 Antigravity 当前登录的是哪个账号（防止串号写入）
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAgyPromptOpen(false)}
+                  className="text-[11px] text-[var(--muted-foreground)] underline cursor-pointer"
+                >
+                  取消
+                </button>
+              </div>
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                官方 <code>agy</code> CLI 输出不包含当前登录邮箱。请对照 Antigravity / CC Switch 中的「Antigravity 在用」邮箱选择或新建对应账号：
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {data.accounts.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setAgyBindMode("existing")}
+                    className={
+                      agyBindMode === "existing"
+                        ? "min-h-[32px] rounded-md border border-violet-500 bg-violet-500/20 px-2.5 text-xs font-medium text-violet-800 dark:text-violet-100 cursor-pointer"
+                        : "min-h-[32px] rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs text-[var(--muted-foreground)] cursor-pointer"
+                    }
+                  >
+                    绑定到已有账号
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setAgyBindMode("new_email")}
+                  className={
+                    agyBindMode === "new_email"
+                      ? "min-h-[32px] rounded-md border border-violet-500 bg-violet-500/20 px-2.5 text-xs font-medium text-violet-800 dark:text-violet-100 cursor-pointer"
+                      : "min-h-[32px] rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs text-[var(--muted-foreground)] cursor-pointer"
+                  }
+                >
+                  + 按 Google 邮箱新建并绑定
+                </button>
+              </div>
+
+              {agyBindMode === "existing" && data.accounts.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="选择目标账号"
+                    value={agyTargetId}
+                    onChange={(e) => setAgyTargetId(e.target.value)}
+                    className="min-h-[38px] min-w-[240px] rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs text-[var(--foreground)]"
+                  >
+                    {data.accounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}
+                        {acc.emailHint ? ` (${acc.emailHint})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={agySyncing || !agyTargetId}
+                    onClick={() => {
+                      const target = data.accounts.find((a) => a.id === agyTargetId);
+                      if (target) {
+                        void executeAgySync({
+                          accountId: target.id,
+                          label: target.name,
+                        });
+                      }
+                    }}
+                    className="min-h-[38px] rounded-lg bg-violet-600 px-3.5 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {agySyncing ? "同步中..." : "确认同步并绑定此号"}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="email"
+                    value={agyNewEmail}
+                    onChange={(e) => setAgyNewEmail(e.target.value)}
+                    placeholder="输入 Antigravity 在用 Google 邮箱，如 work@gmail.com"
+                    className="min-h-[38px] min-w-[260px] flex-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs text-[var(--foreground)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={agySyncing || !agyNewEmail.trim()}
+                    onClick={() =>
+                      void executeAgySync({
+                        accountEmail: agyNewEmail.trim(),
+                        label: agyNewEmail.trim(),
+                      })
+                    }
+                    className="min-h-[38px] rounded-lg bg-violet-600 px-3.5 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {agySyncing ? "同步中..." : "新建并同步此号"}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : null}
+
           {viewMode === "accounts" ? (
             <AccountGrid
               accounts={displayedAccounts}
@@ -840,7 +988,7 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
               recommendations={liveRecommendations}
               collectorStatus={collectorStatus}
               onConnectGoogleAccount={() => void handleConnectGoogleAccount()}
-              onSyncAgyAccount={(acc) => void handleSyncAgyAccount(acc)}
+              onSyncAgyAccount={handleOpenAgyPromptForAccount}
               onRefreshAccount={(acc) => void handleRefreshCollector(acc.id)}
               onReloginAccount={(acc) => void handleConnectGoogleAccount(acc.id)}
               onMoveAccount={handleMoveAccount}

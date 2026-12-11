@@ -4,13 +4,19 @@ import { collectLocalAgyQuotas, detectAgyCli } from "@/lib/collector/agy-cli";
 import { writeCollectorConfig } from "@/lib/collector/config";
 import { prisma } from "@/lib/prisma";
 import { applyBatchSyncToDatabase } from "@/lib/quota/sync-service";
+import { syncQuotaBatchSchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
 
-const agySyncBodySchema = z.object({
-  accountId: z.string().uuid(),
-  bindAsActive: z.boolean().optional().default(true),
-});
+const agySyncBodySchema = z
+  .object({
+    accountId: z.string().uuid().optional(),
+    accountEmail: z.string().trim().email("请输入有效的 Google 邮箱").max(120).optional(),
+    bindAsActive: z.boolean().optional().default(true),
+  })
+  .refine((v) => Boolean(v.accountId || v.accountEmail), {
+    message: "请指定要同步的目标账号或输入对应的 Google 邮箱",
+  });
 
 export async function POST(request: Request) {
   try {
@@ -23,7 +29,10 @@ export async function POST(request: Request) {
 
     const parsed = agySyncBodySchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: "参数校验失败" }, { status: 400 });
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || "参数校验失败" },
+        { status: 400 },
+      );
     }
 
     const agy = detectAgyCli();
@@ -34,11 +43,14 @@ export async function POST(request: Request) {
       );
     }
 
-    const account = await prisma.account.findUnique({
-      where: { id: parsed.data.accountId },
-    });
-    if (!account) {
-      return NextResponse.json({ error: "未找到目标账号" }, { status: 404 });
+    let targetAccount = null;
+    if (parsed.data.accountId) {
+      targetAccount = await prisma.account.findUnique({
+        where: { id: parsed.data.accountId },
+      });
+      if (!targetAccount) {
+        return NextResponse.json({ error: "未找到目标账号" }, { status: 404 });
+      }
     }
 
     const collected = await collectLocalAgyQuotas(agy.agyPath);
@@ -49,24 +61,37 @@ export async function POST(request: Request) {
       );
     }
 
-    if (parsed.data.bindAsActive) {
-      writeCollectorConfig({ agyBoundAccountId: account.id });
-    }
+    const normalizedEmail = parsed.data.accountEmail?.trim().toLowerCase();
+    const accountKey =
+      normalizedEmail ||
+      targetAccount?.accountKey ||
+      targetAccount?.emailHint?.trim().toLowerCase() ||
+      `account:${targetAccount!.id}`;
 
-    const saved = await applyBatchSyncToDatabase(
-      {
-        mode: "batch",
-        accountKey:
-          account.accountKey ||
-          account.emailHint ||
-          `account:${account.id}`,
-        source: "agy_cli",
-        syncStatus: "synced",
-        syncError: null,
-        pools: collected.pools,
-      },
-      { accountIdHint: account.id },
-    );
+    const parsedBatch = syncQuotaBatchSchema.parse({
+      mode: "batch",
+      accountKey,
+      source: "agy_cli",
+      ...(normalizedEmail
+        ? {
+            account: {
+              defaultName: normalizedEmail.split("@")[0] || normalizedEmail,
+              emailHint: normalizedEmail,
+            },
+          }
+        : {}),
+      syncStatus: "synced",
+      syncError: null,
+      pools: collected.pools,
+    });
+
+    const saved = await applyBatchSyncToDatabase(parsedBatch, {
+      accountIdHint: targetAccount?.id ?? null,
+    });
+
+    if (parsed.data.bindAsActive) {
+      writeCollectorConfig({ agyBoundAccountId: saved.account.id });
+    }
 
     return NextResponse.json({
       ok: true,
