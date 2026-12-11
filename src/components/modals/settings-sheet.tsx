@@ -79,7 +79,7 @@ export function SettingsSheet({
 curl -X POST "${origin}/api/v1/quota/sync" \\
   -H "Content-Type: application/json" \\
   -H "X-API-Key: <YOUR_SYNC_API_KEY>" \\
-  -d '{"mode":"batch","account":{"accountKey":"work@gmail.com","emailHint":"work@gmail.com","planTier":"AI Pro"},"pools":[{"poolKey":"flow_credits","remainingValue":850,"totalValue":1000}]}'
+  -d '{"mode":"batch","accountKey":"work@gmail.com","account":{"defaultName":"主号-工作","emailHint":"work@gmail.com","planTier":"AI Pro"},"pools":[{"poolKey":"flow_credits","remainingValue":850,"totalValue":1000}]}'
 
 # 连通性测试：GET ${origin}/api/v1/quota/sync/status`;
 
