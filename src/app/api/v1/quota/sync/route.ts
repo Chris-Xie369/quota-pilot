@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { verifySyncApiKey } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { loadDashboardData } from "@/lib/quota/dashboard-loader";
 import { mapPoolToDto } from "@/lib/quota/mapper";
 import {
   clampPercentage,
@@ -10,30 +11,61 @@ import {
 import { applyDueResets, getAppTimeZone } from "@/lib/quota/reset-engine";
 import {
   applyBatchSyncToDatabase,
+  applySnapshotSyncToDatabase,
   computeSyncNextResetAt,
+  SnapshotSyncValidationError,
 } from "@/lib/quota/sync-service";
-import { syncQuotaBatchSchema, syncQuotaSchema } from "@/lib/validators";
+import {
+  syncQuotaBatchSchema,
+  syncQuotaSchema,
+  syncSnapshotSchema,
+} from "@/lib/validators";
 import type { ResetType } from "@/types/quota";
 
 export const dynamic = "force-dynamic";
 
+function authorizeSyncRequest(request: Request): NextResponse | null {
+  const expectedKey = process.env.SYNC_API_KEY?.trim();
+  if (!expectedKey) {
+    return NextResponse.json(
+      { error: "服务端未配置 SYNC_API_KEY" },
+      { status: 503 },
+    );
+  }
+
+  const providedKey = request.headers.get("x-api-key");
+  if (!verifySyncApiKey(providedKey, expectedKey)) {
+    return NextResponse.json(
+      { error: "无效或缺失 X-API-Key" },
+      { status: 401 },
+    );
+  }
+
+  return null;
+}
+
+export async function GET(request: Request) {
+  try {
+    const authError = authorizeSyncRequest(request);
+    if (authError) return authError;
+
+    const dashboard = await loadDashboardData();
+    return NextResponse.json({
+      ok: true,
+      serverTime: dashboard.serverTime,
+      settings: dashboard.settings,
+      accounts: dashboard.accounts,
+    });
+  } catch (error) {
+    console.error("[api/v1/quota/sync GET] Failed:", error);
+    return NextResponse.json({ error: "获取云端快照失败" }, { status: 500 });
+  }
+}
+
 export async function POST(request: Request) {
   try {
-    const expectedKey = process.env.SYNC_API_KEY?.trim();
-    if (!expectedKey) {
-      return NextResponse.json(
-        { error: "服务端未配置 SYNC_API_KEY" },
-        { status: 503 },
-      );
-    }
-
-    const providedKey = request.headers.get("x-api-key");
-    if (!verifySyncApiKey(providedKey, expectedKey)) {
-      return NextResponse.json(
-        { error: "无效或缺失 X-API-Key" },
-        { status: 401 },
-      );
-    }
+    const authError = authorizeSyncRequest(request);
+    if (authError) return authError;
 
     let body: unknown;
     try {
@@ -44,6 +76,49 @@ export async function POST(request: Request) {
 
     const now = new Date();
     const timeZone = getAppTimeZone();
+
+    // Branch: Desktop full snapshot sync mode
+    if (
+      body &&
+      typeof body === "object" &&
+      (body as { mode?: unknown }).mode === "snapshot_sync"
+    ) {
+      const parsed = syncSnapshotSchema.safeParse(body);
+      if (!parsed.success) {
+        return NextResponse.json(
+          { error: "快照同步参数校验失败", details: parsed.error.flatten() },
+          { status: 400 },
+        );
+      }
+
+      if (
+        parsed.data.pruneMissingAccounts &&
+        parsed.data.accounts.length === 0 &&
+        !parsed.data.confirmEmptyPrune
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "EMPTY_PRUNE_REJECTED: 空快照禁止删除现有账号（需显式设置 confirmEmptyPrune: true）",
+            code: "EMPTY_PRUNE_REJECTED",
+          },
+          { status: 400 },
+        );
+      }
+
+      const result = await applySnapshotSyncToDatabase(parsed.data, {
+        now,
+        timeZone,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        mode: "snapshot_sync",
+        syncedAccounts: result.syncedAccounts,
+        deletedAccounts: result.deletedAccounts,
+        prunedPools: result.prunedPools,
+      });
+    }
 
     // Branch: V2 Batch Upsert mode
     if (
@@ -190,6 +265,12 @@ export async function POST(request: Request) {
       pool: mapPoolToDto(updated),
     });
   } catch (error) {
+    if (error instanceof SnapshotSyncValidationError) {
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: 400 },
+      );
+    }
     console.error("[api/v1/quota/sync POST] Failed:", error);
     return NextResponse.json({ error: "同步额度失败" }, { status: 500 });
   }

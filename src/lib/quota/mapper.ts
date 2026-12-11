@@ -73,6 +73,7 @@ export function mapAccountToDto(account: AccountWithPools): AccountDto {
     billingDay: account.billingDay ?? null,
     monthlyCost: account.monthlyCost ?? null,
     currency: account.currency ?? null,
+    billingProvider: account.billingProvider ?? null,
     billingAlertDismissedCycle: account.billingAlertDismissedCycle ?? null,
     lastSyncedAt: account.lastSyncedAt ? account.lastSyncedAt.toISOString() : null,
     syncStatus: (account.syncStatus as AccountSyncStatus) ?? "manual",

@@ -37,6 +37,14 @@ const optionalTrimmedString = z
   .nullish()
   .transform((v) => (v && v.length > 0 ? v : null));
 
+const optionalPreserveUndefinedTrimmedString = z
+  .union([z.string().trim().max(120), z.null()])
+  .optional()
+  .transform((v) => {
+    if (v === undefined) return undefined;
+    return v && v.length > 0 ? v : null;
+  });
+
 export const createAccountSchema = z.object({
   name: z.string().trim().min(1, "账号别名不能为空").max(60),
   emailHint: optionalTrimmedString,
@@ -187,6 +195,7 @@ const backupAccountSchema = z.object({
   billingDay: z.number().int().min(1).max(31).nullable().optional(),
   monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
   currency: z.enum(["USD", "CNY"]).nullable().optional(),
+  billingProvider: optionalPreserveUndefinedTrimmedString,
   billingAlertDismissedCycle: z.string().max(16).nullable().optional(),
   lastSyncedAt: z.string().datetime({ offset: true }).nullable().optional(),
   syncStatus: accountSyncStatusSchema.optional().default("manual"),
@@ -270,6 +279,7 @@ export const syncQuotaBatchSchema = z.object({
       emailHint: optionalTrimmedString,
       chromeProfile: optionalTrimmedString,
       planTier: planTierSchema.optional(),
+      billingProvider: optionalPreserveUndefinedTrimmedString,
       monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
       currency: z.enum(["USD", "CNY"]).nullable().optional(),
       billingDay: z.number().int().min(1).max(31).nullable().optional(),
@@ -279,3 +289,52 @@ export const syncQuotaBatchSchema = z.object({
   syncError: z.string().trim().max(240).nullable().optional(),
   pools: z.array(syncBatchPoolSchema).max(40).default([]),
 });
+
+export const syncSnapshotPoolSchema = syncBatchPoolSchema.extend({
+  id: z.string().uuid().optional(),
+  enabled: z.boolean().optional(),
+  status: quotaStatusSchema.nullable().optional(),
+  percentage: z.number().min(0).max(100).nullable().optional(),
+  remainingValue: z.number().min(0).max(10_000_000).nullable().optional(),
+  totalValue: z.number().min(0).max(10_000_000).nullable().optional(),
+  alertDaysBeforeReset: z.number().int().min(0).max(30).optional(),
+  alertDismissedCycle: z.string().max(16).nullable().optional(),
+  sortOrder: z.number().int().min(0).optional(),
+  lastUpdatedBy: z.enum(["manual", "api", "auto_reset"]).optional(),
+});
+
+export const syncSnapshotAccountSchema = z.object({
+  id: z.string().uuid().optional(),
+  accountKey: optionalPreserveUndefinedTrimmedString,
+  name: z.string().trim().min(1, "账号别名不能为空").max(60),
+  emailHint: optionalPreserveUndefinedTrimmedString,
+  chromeProfile: optionalPreserveUndefinedTrimmedString,
+  colorTag: z
+    .string()
+    .trim()
+    .regex(/^#[0-9A-Fa-f]{6}$/, "颜色格式需为 #RRGGBB")
+    .default("#3B82F6"),
+  planTier: planTierSchema.default("AI Pro"),
+  ecosystemTags: z.array(z.string().trim().min(1).max(24)).max(8).optional(),
+  billingProvider: optionalPreserveUndefinedTrimmedString,
+  monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
+  currency: z.enum(["USD", "CNY"]).nullable().optional(),
+  billingDay: z.number().int().min(1).max(31).nullable().optional(),
+  billingAlertDismissedCycle: z.string().max(16).nullable().optional(),
+  lastSyncedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  syncStatus: accountSyncStatusSchema.optional().default("synced"),
+  lastSyncError: z.string().trim().max(240).nullable().optional(),
+  sortOrder: z.number().int().min(0).default(0),
+  pools: z.array(syncSnapshotPoolSchema).max(60).default([]),
+});
+
+export const syncSnapshotSchema = z.object({
+  mode: z.literal("snapshot_sync"),
+  source: z.string().trim().max(40).optional(),
+  pruneMissingPools: z.boolean().default(true),
+  pruneMissingAccounts: z.boolean().default(false),
+  confirmEmptyPrune: z.boolean().default(false),
+  accounts: z.array(syncSnapshotAccountSchema).max(100),
+});
+
+export type SyncSnapshotInput = z.infer<typeof syncSnapshotSchema>;

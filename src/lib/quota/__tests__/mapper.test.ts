@@ -32,6 +32,7 @@ describe("mapAccountToDto", () => {
       billingDay: 15,
       monthlyCost: 249.99,
       currency: "USD",
+      billingProvider: "Apple App Store",
       billingAlertDismissedCycle: null,
       lastSyncedAt: now,
       syncStatus: "synced",
@@ -104,6 +105,7 @@ describe("mapAccountToDto", () => {
     });
 
     expect(dto.ecosystemTags).toEqual(["☁️ 主力云盘"]);
+    expect(dto.billingProvider).toBe("Apple App Store");
     expect(dto.pools.map((p) => p.poolKey)).toEqual(["gemini_web", "flow_credits"]);
     expect(dto.pools[1]?.nextResetAt).toBe(now.toISOString());
   });

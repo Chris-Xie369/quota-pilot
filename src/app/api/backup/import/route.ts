@@ -61,6 +61,7 @@ export async function POST(request: Request) {
             billingDay: acc.billingDay ?? null,
             monthlyCost: acc.monthlyCost ?? null,
             currency: acc.currency ?? "USD",
+            billingProvider: acc.billingProvider ?? null,
             billingAlertDismissedCycle: acc.billingAlertDismissedCycle ?? null,
             lastSyncedAt: acc.lastSyncedAt ? new Date(acc.lastSyncedAt) : null,
             syncStatus: acc.syncStatus ?? "manual",

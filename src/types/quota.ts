@@ -64,6 +64,7 @@ export interface AccountDto {
   billingDay: number | null;
   monthlyCost: number | null;
   currency: string | null;
+  billingProvider: string | null;
   billingAlertDismissedCycle: string | null;
   lastSyncedAt: string | null;
   syncStatus: AccountSyncStatus;

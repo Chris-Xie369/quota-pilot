@@ -58,6 +58,7 @@ function makeAccount(overrides: Partial<AccountDto>): AccountDto {
     billingDay: 12,
     monthlyCost: 19.99,
     currency: "USD",
+    billingProvider: null,
     billingAlertDismissedCycle: null,
     lastSyncedAt: null,
     syncStatus: "manual",

@@ -107,7 +107,12 @@ pnpm db:push
 
 ## V2 外部同步 API 使用示例
 
-外挂脚本或浏览器扩展可通过 `POST /api/v1/quota/sync` 自动上报最新状态（支持 `accountId` 或 `accountName` + `poolKey`）：
+外挂脚本、浏览器扩展或桌面端可通过 `/api/v1/quota/sync`（`X-API-Key` 鉴权）同步状态：
+
+- `GET /api/v1/quota/sync`：拉取云端完整账号与额度池快照（返回 `{ ok, serverTime, settings, accounts }`，含 `billingProvider` 等订阅字段，读取前自动执行到期复位）。
+- `POST /api/v1/quota/sync`：支持 `single`（单池兼容）、`batch`（单账号批量 upsert，支持 `account.billingProvider`）与 `snapshot_sync`（桌面端全量快照同步，支持 `pruneMissingPools` / `pruneMissingAccounts` / `confirmEmptyPrune` 防误删保护）。
+
+> 若从旧版本升级数据库结构（新增 `Account.billingProvider` 字段），切换或更新数据库后请执行 `pnpm db:generate && pnpm db:push`。
 
 **Bash / macOS / Linux (`curl`)：**
 

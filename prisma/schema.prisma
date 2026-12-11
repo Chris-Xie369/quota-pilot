@@ -24,6 +24,7 @@ model Account {
   billingDay                 Int?                           // 每月扣费日 (1-31)
   monthlyCost                Float?
   currency                   String?     @default("USD")    // 'USD' | 'CNY'
+  billingProvider            String?                        // 第三方代扣渠道（如 Apple App Store / Google Play）
   billingAlertDismissedCycle String?                        // 如 "2026-12"，当期已忽略扣费提醒
   lastSyncedAt               DateTime?                      // 最近一次外部自动同步成功时间
   syncStatus                 String      @default("manual") // 'manual' | 'synced' | 'stale' | 'needs_login' | 'error'

@@ -61,6 +61,7 @@ function makeAccount(
     billingDay: 15,
     monthlyCost: 19.99,
     currency: "USD",
+    billingProvider: null,
     billingAlertDismissedCycle: null,
     lastSyncedAt: null,
     syncStatus: "manual",

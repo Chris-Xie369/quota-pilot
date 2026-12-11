@@ -54,6 +54,7 @@ function makeAccount(pools: QuotaPoolDto[] = []): AccountDto {
     billingDay: 15,
     monthlyCost: 19.99,
     currency: "USD",
+    billingProvider: null,
     billingAlertDismissedCycle: null,
     lastSyncedAt: "2026-12-11T11:00:00.000Z",
     syncStatus: "synced",
