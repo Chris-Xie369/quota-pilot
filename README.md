@@ -122,8 +122,40 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/v1/quota/sync" `
 
 ---
 
+## Chrome 自动同步扩展（V2 Phase 2）安装与使用指南
+
+仓库内置零构建 Manifest V3 伴侣扩展 [`extension/`](./extension/)，直接复用本机 Chrome 各 Profile 已登录的 Google 会话采集真实额度，密码与 Cookie 不离开本地。
+
+### 1. 安装步骤（零构建直装）
+1. 在需要同步对应 Google 账号的 Chrome Profile 中打开 `chrome://extensions`；
+2. 打开右上角 **「开发者模式」**；
+3. 点击 **「加载已解压的扩展程序」**，选择项目根目录下的 `extension/` 文件夹。
+
+### 2. 配置与绑定（1 Chrome Profile = 1 Google 账号）
+1. 点击浏览器右上角 **QuotaPilot Auto-Sync** 扩展图标；
+2. 填写：
+   - **Server URL**：本地开发填 `http://localhost:3000`，线上填 `https://quota-pilot.vercel.app`
+   - **X-API-Key**：`.env`（或 Vercel 环境变量）中的 `SYNC_API_KEY`
+   - **绑定 Google 邮箱 (`accountKey`)**：当前 Chrome Profile 登录的 Google 账号邮箱（如 `work@gmail.com`）
+3. 点击 **「测试连接」** 确认返回成功，再点 **「保存配置」**。
+
+### 3. 采集与同步方式（零后台打扰）
+- **被动顺手捕获（默认开启）**：日常打开 Google Flow / Google One / Gemini / Cloud Billing 页面停留约 2 秒，扩展自动读取文本并在 ≥ 60 秒节流后静默推送到 `POST /api/v1/quota/sync`（`mode: "batch"`）。
+- **Popup 一键同步**：随时点击扩展弹窗的 **「↻ 同步当前页」** 或 **「⚡ 一键全量同步」**。
+- **后台定时开标签（默认关闭）**：可在弹窗「高级设置与解析诊断」按需开启（`>= 60` 分钟），若遇 Google 登录过期或人机验证会立即停止并标为 `需登录`，绝不绕过验证。
+
+### 4. 支持的真实数据源优先级
+1. **Google Flow (`labs.google/fx/tools/flow`)**：自动抓取剩余 Flow Credits、总额度（若有）与清零周期；
+2. **Google One (`one.google.com/settings`)**：自动抓取订阅等级（`AI Pro` / `AI Ultra` / `AI Plus`）、月费、币种与扣费日（Apple / Google Play 代扣时不覆盖手动月费）；
+3. **Gemini 网页端 (`gemini.google.com`)**：自动检测限流提示横幅及预计解封时间；
+4. **Google Cloud Billing (`console.cloud.google.com/billing`)**：识别显式赠金余额（未识别到时优雅跳过，不覆盖手动值）。
+
+> **说明**：Antigravity 桌面客户端额度不在浏览器页面内，暂不支持由 Chrome 扩展直采，继续在面板单行内点击 1 秒校准或通过 `POST /api/v1/quota/sync` 上报。
+
+---
+
 ## 常用开发与验证命令
 
 - `pnpm dev`：启动本地开发服务器
-- `pnpm test`：运行 Vitest 单元测试（Mapper、自动复位、智能选号、预警、鉴权加密）
+- `pnpm test`：运行 Vitest 单元测试（Mapper、自动复位、智能选号、预警、Pace Tick、同步校验、扩展解析器夹具）
 - `pnpm build`：执行 `prisma generate && next build` 生产构建校验

@@ -423,10 +423,14 @@ curl -X POST "${origin}/api/v1/quota/sync" \\
               </Button>
             </div>
             <p className="text-xs text-[var(--muted-foreground)]">
-              本地脚本或浏览器插件可携带请求头 <code>X-API-Key</code>（匹配环境变量{" "}
-              <code>SYNC_API_KEY</code>）推送额度更新，卡片更新来源将自动标记为{" "}
-              <strong>API 同步</strong>。
+              支持加载仓库内 <code>extension/</code> Chrome 伴侣扩展实现真实数据自动回传，或由本地脚本携带请求头{" "}
+              <code>X-API-Key</code>（匹配环境变量 <code>SYNC_API_KEY</code>）推送更新：
             </p>
+            <ol className="list-decimal space-y-1 pl-4 text-[11px] text-[var(--muted-foreground)]">
+              <li>Chrome 打开 <code>chrome://extensions</code> 并开启右上角「开发者模式」；</li>
+              <li>点击「加载已解压的扩展程序」，选择项目根目录下的 <code>extension/</code> 文件夹；</li>
+              <li>在扩展弹窗填入当前面板地址、<code>SYNC_API_KEY</code> 与对应 Google 邮箱，点「一键全量同步」即可。</li>
+            </ol>
             <pre className="overflow-x-auto rounded-lg border border-[var(--border)] bg-slate-950 p-3 text-[11px] leading-relaxed text-slate-100">
               {curlSnippet}
             </pre>

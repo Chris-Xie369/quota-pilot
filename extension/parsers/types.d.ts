@@ -1,0 +1,72 @@
+export type CollectorSource =
+  | "google_flow"
+  | "google_one"
+  | "gemini_web"
+  | "cloud_billing";
+
+export interface PageSnapshot {
+  url: string;
+  title?: string;
+  bodyText: string;
+  accountHints?: string[];
+  alertTexts?: string[];
+  capturedAt?: string;
+}
+
+export interface ParsedSourceResult {
+  source: CollectorSource | "google_auth" | null;
+  matched: boolean;
+  blocked: boolean;
+  blockReason?: "needs_login" | "captcha";
+  detectedEmail: string | null;
+  account: {
+    planTier?: "AI Pro" | "AI Ultra" | "AI Plus" | "Custom";
+    monthlyCost?: number;
+    currency?: "USD" | "CNY";
+    billingDay?: number;
+  };
+  pools: Array<Record<string, unknown>>;
+  summary: string;
+  warnings: string[];
+}
+
+export function normalizeAccountKey(value: string): string;
+export function detectSourceFromUrl(
+  rawUrl: string,
+): CollectorSource | "google_auth" | null;
+export function detectAuthOrCaptcha(snapshot: PageSnapshot): {
+  blocked: boolean;
+  reason?: "needs_login" | "captcha";
+  message?: string;
+};
+export function extractDetectedEmail(
+  snapshot: PageSnapshot,
+  source: CollectorSource | "google_auth" | null,
+): string | null;
+export function parseGoogleFlowSnapshot(
+  snapshot: PageSnapshot,
+  now?: Date,
+): Omit<ParsedSourceResult, "blocked">;
+export function parseGoogleOneSnapshot(
+  snapshot: PageSnapshot,
+  now?: Date,
+): Omit<ParsedSourceResult, "blocked">;
+export function parseGeminiWebSnapshot(
+  snapshot: PageSnapshot,
+  now?: Date,
+): Omit<ParsedSourceResult, "blocked">;
+export function parseCloudBillingSnapshot(
+  snapshot: PageSnapshot,
+  now?: Date,
+): Omit<ParsedSourceResult, "blocked">;
+export function parsePageSnapshot(
+  snapshot: PageSnapshot,
+  now?: Date,
+): ParsedSourceResult;
+export function buildBatchSyncPayload(params: {
+  accountKey: string;
+  chromeProfile?: string | null;
+  parsedResults: ParsedSourceResult[];
+  syncStatus?: "manual" | "synced" | "stale" | "needs_login" | "error";
+  syncError?: string | null;
+}): Record<string, unknown>;
