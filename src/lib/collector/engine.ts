@@ -69,6 +69,7 @@ interface InternalCollectorState extends CollectorJobPublicState {
   cancelled: boolean;
   activeBrowser: Browser | null;
   activeProcess: ChildProcess | null;
+  activePid: number | null;
 }
 
 const globalForCollector = globalThis as unknown as {
@@ -90,6 +91,7 @@ function getInternalState(): InternalCollectorState {
       cancelled: false,
       activeBrowser: null,
       activeProcess: null,
+      activePid: null,
     };
   }
   return globalForCollector.__quotaPilotCollectorState;
@@ -154,6 +156,53 @@ export interface LaunchedChromeSession {
   closeSafely: () => Promise<void>;
 }
 
+function escapePsSingle(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function spawnVisibleWindowsChrome(
+  chromePath: string,
+  args: string[],
+): Promise<number | null> {
+  const argLiterals = args.map(escapePsSingle).join(", ");
+  const script = `$p = Start-Process -FilePath ${escapePsSingle(chromePath)} -ArgumentList @(${argLiterals}) -WindowStyle Normal -PassThru; Write-Output $p.Id`;
+  return await new Promise((resolve, reject) => {
+    const ps = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+    );
+    let out = "";
+    let err = "";
+    ps.stdout.on("data", (chunk) => {
+      out += String(chunk);
+    });
+    ps.stderr.on("data", (chunk) => {
+      err += String(chunk);
+    });
+    ps.on("error", reject);
+    ps.on("close", (code) => {
+      const pidMatch = out.trim().match(/\d+/);
+      if (code === 0 && pidMatch) {
+        resolve(Number(pidMatch[0]));
+      } else if (code === 0) {
+        resolve(null);
+      } else {
+        reject(new Error(err.trim() || `PowerShell 启动 Chrome 失败 (code ${code})`));
+      }
+    });
+  });
+}
+
 export async function launchChromeWithCdp(params: {
   chromePath: string;
   profileDir: string;
@@ -175,19 +224,44 @@ export async function launchChromeWithCdp(params: {
   if (params.headless) {
     args.push("--headless=new", "--disable-gpu", "--window-size=1280,860");
   } else {
-    args.push("--window-size=1100,820");
+    args.push("--new-window", "--window-position=140,80", "--window-size=1100,820");
   }
 
   args.push(params.initialUrl || "about:blank");
 
-  const child = spawn(params.chromePath, args, {
-    detached: false,
-    stdio: "ignore",
-    windowsHide: params.headless,
-  });
-
   const state = getInternalState();
-  state.activeProcess = child;
+  let child: ChildProcess | null = null;
+  let launchedPid: number | null = null;
+
+  if (process.platform === "win32" && !params.headless) {
+    launchedPid = await spawnVisibleWindowsChrome(params.chromePath, args);
+    state.activePid = launchedPid;
+  } else {
+    child = spawn(params.chromePath, args, {
+      detached: false,
+      stdio: "ignore",
+      windowsHide: params.headless,
+    });
+    state.activeProcess = child;
+    state.activePid = child.pid ?? null;
+  }
+
+  const forceKillProcess = () => {
+    if (child && child.exitCode === null && !child.killed) {
+      try {
+        child.kill();
+      } catch {
+        // Ignore
+      }
+    }
+    if (launchedPid && isPidAlive(launchedPid)) {
+      try {
+        process.kill(launchedPid);
+      } catch {
+        // Ignore
+      }
+    }
+  };
 
   try {
     await waitForCdpReady(port, 15_000);
@@ -195,6 +269,12 @@ export async function launchChromeWithCdp(params: {
     const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
     state.activeBrowser = browser;
     const context = browser.contexts()[0] ?? (await browser.newContext());
+    if (!params.headless) {
+      const firstPage = context.pages()[0];
+      if (firstPage) {
+        await firstPage.bringToFront().catch(() => {});
+      }
+    }
 
     const closeSafely = async () => {
       try {
@@ -202,31 +282,25 @@ export async function launchChromeWithCdp(params: {
       } catch {
         // Ignore CDP close errors
       }
-      if (child.exitCode === null && !child.killed) {
-        try {
-          child.kill();
-        } catch {
-          // Ignore kill errors
-        }
-      }
+      await sleep(300);
+      forceKillProcess();
       const waitDeadline = Date.now() + 2500;
-      while (child.exitCode === null && Date.now() < waitDeadline) {
+      while (Date.now() < waitDeadline) {
+        const childRunning = child ? child.exitCode === null : false;
+        const pidRunning = launchedPid ? isPidAlive(launchedPid) : false;
+        if (!childRunning && !pidRunning) break;
         await sleep(150);
       }
       if (state.activeBrowser === browser) state.activeBrowser = null;
-      if (state.activeProcess === child) state.activeProcess = null;
+      if (child && state.activeProcess === child) state.activeProcess = null;
+      if (launchedPid && state.activePid === launchedPid) state.activePid = null;
     };
 
     return { browser, context, closeSafely };
   } catch (err) {
-    if (child.exitCode === null && !child.killed) {
-      try {
-        child.kill();
-      } catch {
-        // Ignore
-      }
-    }
-    if (state.activeProcess === child) state.activeProcess = null;
+    forceKillProcess();
+    if (child && state.activeProcess === child) state.activeProcess = null;
+    if (launchedPid && state.activePid === launchedPid) state.activePid = null;
     throw err;
   }
 }
@@ -499,6 +573,14 @@ export async function cancelCollectorJob(): Promise<CollectorJobPublicState> {
       // Ignore
     }
   }
+  if (state.activePid && isPidAlive(state.activePid)) {
+    try {
+      process.kill(state.activePid);
+    } catch {
+      // Ignore
+    }
+  }
+  state.activePid = null;
   state.busy = false;
   state.phase = "cancelled";
   state.message = "已取消当前采集任务";
