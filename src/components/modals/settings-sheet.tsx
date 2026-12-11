@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   Check,
+  Chrome,
   Copy,
   DatabaseBackup,
   Download,
@@ -12,11 +13,17 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { AppSettingDto, DashboardData } from "@/types/quota";
+import type {
+  AppSettingDto,
+  CollectorStatusResponse,
+  DashboardData,
+} from "@/types/quota";
 
 interface SettingsSheetProps {
   open: boolean;
   settings: AppSettingDto;
+  collectorStatus?: CollectorStatusResponse | null;
+  onCollectorConfigChanged?: () => void;
   onClose: () => void;
   onSaved: (settings: AppSettingDto) => void;
   onImported: (dashboard: DashboardData, summary: string) => void;
@@ -32,6 +39,8 @@ interface PendingImportPreview {
 export function SettingsSheet({
   open,
   settings,
+  collectorStatus,
+  onCollectorConfigChanged,
   onClose,
   onSaved,
   onImported,
@@ -46,6 +55,8 @@ export function SettingsSheet({
     String(settings.expiringSoonHours),
   );
   const [saving, setSaving] = React.useState(false);
+  const [savingCollector, setSavingCollector] = React.useState(false);
+  const [copiedDiag, setCopiedDiag] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const [exporting, setExporting] = React.useState(false);
@@ -209,6 +220,36 @@ curl -X POST "${origin}/api/v1/quota/sync" \\
     }
   };
 
+  const handlePatchCollectorConfig = async (
+    patch: Partial<CollectorStatusResponse["config"]>,
+  ) => {
+    setSavingCollector(true);
+    try {
+      const res = await fetch("/api/collector/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        onCollectorConfigChanged?.();
+      }
+    } finally {
+      setSavingCollector(false);
+    }
+  };
+
+  const handleCopyDiag = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        JSON.stringify(collectorStatus?.job.lastDiagnostics ?? [], null, 2),
+      );
+      setCopiedDiag(true);
+      window.setTimeout(() => setCopiedDiag(false), 2000);
+    } catch {
+      // Ignore clipboard fallback
+    }
+  };
+
   const handleCopyCurl = async () => {
     try {
       await navigator.clipboard.writeText(curlSnippet);
@@ -240,6 +281,99 @@ curl -X POST "${origin}/api/v1/quota/sync" \\
         </div>
 
         <div className="flex-1 space-y-6 overflow-y-auto px-5 py-4">
+          {collectorStatus?.availability.available ? (
+            <div className="space-y-3 border-b border-[var(--border)] pb-5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
+                  <Chrome className="h-4 w-4 text-blue-500" />
+                  <span>本机自动采集与定时刷新</span>
+                </div>
+                <span className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                  已检测到本机 Chrome
+                </span>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--muted)]/30 px-3 py-2.5 text-xs cursor-pointer">
+                <span>开启本机后台静默定时刷新（零弹窗）</span>
+                <input
+                  type="checkbox"
+                  disabled={savingCollector}
+                  checked={collectorStatus.config.autoRefreshEnabled}
+                  onChange={(e) =>
+                    void handlePatchCollectorConfig({
+                      autoRefreshEnabled: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 accent-blue-600"
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[var(--muted-foreground)]">定时刷新频率</span>
+                <div className="flex items-center gap-1.5">
+                  {[30, 60, 120].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      disabled={savingCollector}
+                      onClick={() =>
+                        void handlePatchCollectorConfig({ intervalMinutes: mins })
+                      }
+                      className={`min-h-[32px] rounded-md border px-2.5 text-[11px] font-medium cursor-pointer ${
+                        collectorStatus.config.intervalMinutes === mins
+                          ? "border-blue-500 bg-blue-500/15 text-blue-600 dark:text-blue-300"
+                          : "border-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--muted)]"
+                      }`}
+                    >
+                      {mins} 分钟
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] px-3 py-2 text-xs cursor-pointer">
+                <span className="text-[var(--muted-foreground)]">
+                  同时扫描 Google Cloud Billing 赠金页（可选）
+                </span>
+                <input
+                  type="checkbox"
+                  disabled={savingCollector}
+                  checked={collectorStatus.config.includeCloudBilling}
+                  onChange={(e) =>
+                    void handlePatchCollectorConfig({
+                      includeCloudBilling: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 accent-blue-600"
+                />
+              </label>
+
+              <details className="rounded-lg border border-[var(--border)] p-2.5 text-xs">
+                <summary className="flex cursor-pointer items-center justify-between font-medium text-[var(--foreground)]">
+                  <span>最近一次采集诊断（{collectorStatus.job.lastDiagnostics.length} 条）</span>
+                  <span className="text-[11px] text-[var(--muted-foreground)]">展开查看</span>
+                </summary>
+                <div className="mt-2 space-y-2">
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleCopyDiag}
+                    >
+                      {copiedDiag ? "已复制诊断" : "复制诊断 JSON"}
+                    </Button>
+                  </div>
+                  <pre className="max-h-44 overflow-auto rounded bg-slate-950 p-2 text-[10px] leading-relaxed text-slate-100">
+                    {collectorStatus.job.lastDiagnostics.length > 0
+                      ? JSON.stringify(collectorStatus.job.lastDiagnostics, null, 2)
+                      : "暂无本机采集诊断记录，点击顶部「+ 添加 Google 账号」或「全部刷新」后生成。"}
+                  </pre>
+                </div>
+              </details>
+            </div>
+          ) : null}
+
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <h3 className="text-sm font-semibold text-[var(--foreground)]">

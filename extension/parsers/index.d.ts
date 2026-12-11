@@ -13,6 +13,29 @@ export interface PageSnapshot {
   capturedAt?: string;
 }
 
+export interface ParsedPoolPayload {
+  poolKey: string;
+  category?: string;
+  layer?: string;
+  name?: string;
+  mode?: string;
+  status?: string;
+  percentage?: number;
+  remainingValue?: number;
+  totalValue?: number;
+  unit?: string;
+  quickStep?: number;
+  quickStepSecondary?: number;
+  resetType?: string;
+  cooldownHours?: number;
+  dailyResetTime?: string;
+  resetDayOfMonth?: number;
+  windowHours?: number;
+  windowLabel?: string;
+  nextResetAt?: string;
+  [key: string]: unknown;
+}
+
 export interface ParsedSourceResult {
   source: CollectorSource | "google_auth" | null;
   matched: boolean;
@@ -25,10 +48,21 @@ export interface ParsedSourceResult {
     currency?: "USD" | "CNY";
     billingDay?: number;
   };
-  pools: Array<Record<string, unknown>>;
+  pools: ParsedPoolPayload[];
   summary: string;
   warnings: string[];
 }
+
+export const SOURCE_META: Record<
+  CollectorSource,
+  {
+    key: CollectorSource;
+    label: string;
+    url: string;
+    priority: number;
+    defaultEnabled: boolean;
+  }
+>;
 
 export function normalizeAccountKey(value: string): string;
 export function detectSourceFromUrl(

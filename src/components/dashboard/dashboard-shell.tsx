@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Info } from "lucide-react";
+import { Info, Loader2 } from "lucide-react";
 import { TopNav, type DashboardViewMode } from "@/components/layout/top-nav";
 import { CompactSummaryBar } from "@/components/dashboard/compact-summary-bar";
 import { AccountGrid } from "@/components/dashboard/account-grid";
@@ -16,6 +16,7 @@ import type {
   AccountDto,
   AlertItem,
   AppSettingDto,
+  CollectorStatusResponse,
   DashboardData,
   QuotaPoolDto,
   QuotaStatus,
@@ -45,6 +46,9 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
 
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [viewMode, setViewMode] = React.useState<DashboardViewMode>("accounts");
+  const [collectorStatus, setCollectorStatus] =
+    React.useState<CollectorStatusResponse | null>(null);
+  const prevBusyRef = React.useRef(false);
   const isResettingRef = React.useRef(false);
 
   React.useEffect(() => {
@@ -108,6 +112,110 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
       // Ignore transient background refresh failures
     }
   }, []);
+
+  const fetchCollectorStatus = React.useCallback(async () => {
+    try {
+      const res = await fetch("/api/collector/status", { cache: "no-store" });
+      if (!res.ok) return;
+      const statusData: CollectorStatusResponse = await res.json();
+      setCollectorStatus(statusData);
+
+      const wasBusy = prevBusyRef.current;
+      prevBusyRef.current = statusData.job.busy;
+
+      if (wasBusy && !statusData.job.busy) {
+        await refreshDashboard();
+        if (statusData.job.phase === "done") {
+          setNotice({
+            kind: "info",
+            text: statusData.job.message,
+          });
+        } else if (
+          statusData.job.phase === "needs_login" ||
+          statusData.job.phase === "error"
+        ) {
+          setNotice({
+            kind: "error",
+            text: statusData.job.message,
+          });
+        }
+      }
+    } catch {
+      // Ignore transient collector status errors
+    }
+  }, [refreshDashboard]);
+
+  React.useEffect(() => {
+    void fetchCollectorStatus();
+  }, [fetchCollectorStatus]);
+
+  React.useEffect(() => {
+    if (!collectorStatus?.job.busy) return;
+    const timer = window.setInterval(() => {
+      void fetchCollectorStatus();
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [collectorStatus?.job.busy, fetchCollectorStatus]);
+
+  const handleConnectGoogleAccount = async (reloginAccountId?: string) => {
+    try {
+      const res = await fetch("/api/collector/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          reloginAccountId ? { accountId: reloginAccountId } : {},
+        ),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setNotice({
+          kind: "error",
+          text: json.error || "无法启动本机 Google 登录窗口",
+        });
+        return;
+      }
+      prevBusyRef.current = true;
+      await fetchCollectorStatus();
+    } catch {
+      setNotice({ kind: "error", text: "启动本机登录失败，请确认服务正常运行" });
+    }
+  };
+
+  const handleRefreshCollector = async (accountId?: string) => {
+    try {
+      const res = await fetch("/api/collector/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(accountId ? { accountId } : {}),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setNotice({
+          kind: "error",
+          text: json.error || "无法启动静默刷新任务",
+        });
+        return;
+      }
+      prevBusyRef.current = true;
+      await fetchCollectorStatus();
+    } catch {
+      setNotice({ kind: "error", text: "发起刷新请求失败" });
+    }
+  };
+
+  const handleCancelCollector = async () => {
+    try {
+      await fetch("/api/collector/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cancel: true }),
+      });
+      prevBusyRef.current = false;
+      await fetchCollectorStatus();
+    } catch {
+      // Ignore cancel errors
+    }
+  };
 
   const triggerAutoReset = React.useCallback(async () => {
     if (isResettingRef.current) return;
@@ -503,37 +611,67 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
         onViewModeChange={handleViewModeChange}
         lastSyncedAt={latestSyncedAt}
         now={now}
-        onAddAccount={() =>
+        collectorStatus={collectorStatus}
+        onConnectGoogleAccount={() => void handleConnectGoogleAccount()}
+        onRefreshAll={() => void handleRefreshCollector()}
+        onAddManualAccount={() =>
           setDialogState({ open: true, mode: "create", accountId: null })
         }
         onOpenSettings={() => setSettingsOpen(true)}
         onLock={() => void handleLock()}
       />
 
-      <main className="mx-auto max-w-7xl space-y-3.5 px-4 py-4 sm:px-6">
+      <main className="mx-auto max-w-6xl space-y-3.5 px-4 py-4 sm:px-6">
+        {collectorStatus?.job.busy ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/35 bg-blue-500/10 px-4 py-2.5 text-xs text-blue-900 dark:text-blue-100">
+            <div className="flex items-center gap-2">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-blue-500" />
+              <span className="font-medium">{collectorStatus.job.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCancelCollector()}
+              className="min-h-[32px] rounded-md border border-blue-500/40 px-2.5 text-[11px] font-medium hover:bg-blue-500/15 cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
+        ) : null}
+
         {notice ? (
           <div
             className={
               notice.kind === "error"
-                ? "flex items-center justify-between gap-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200"
-                : "flex items-center justify-between gap-3 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-800 dark:text-blue-200"
+                ? "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200"
+                : "flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3.5 py-2.5 text-xs text-blue-800 dark:text-blue-200"
             }
           >
             <div className="flex items-center gap-2">
               <Info className="h-4 w-4 shrink-0" />
               <span>{notice.text}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="shrink-0 font-medium underline underline-offset-2 cursor-pointer"
-            >
-              关闭
-            </button>
+            <div className="flex items-center gap-3">
+              {notice.kind === "error" && collectorStatus?.availability.available ? (
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  className="shrink-0 font-medium underline underline-offset-2 cursor-pointer"
+                >
+                  查看采集诊断
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="shrink-0 font-medium underline underline-offset-2 cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
           </div>
         ) : null}
 
-        {/* 紧凑摘要条：防浪费预警 + 当前最优用号建议 */}
+        {/* 紧凑摘要条：仅存在风险或需决策时轻量展示 */}
         <CompactSummaryBar
           alerts={liveAlerts}
           recommendations={liveRecommendations}
@@ -541,16 +679,16 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
           onDismissAlert={handleDismissAlert}
         />
 
-        {/* 主视图：按账号矩阵 / 按权益聚合对比 */}
-        <section aria-label="额度主视图" className="space-y-2.5">
+        {/* 主视图：CC Switch 风格极简进度条矩阵 */}
+        <section aria-label="额度主视图" className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h1 className="text-xs font-semibold text-[var(--muted-foreground)] sm:text-sm">
               {viewMode === "accounts"
-                ? `账号矩阵（共 ${data.accounts.length} 个账号）`
+                ? `已接入账号（共 ${data.accounts.length} 个）`
                 : `按权益对比（共 ${data.accounts.length} 个账号）`}
             </h1>
             <span className="text-[11px] text-[var(--muted-foreground)]">
-              百分比均代表剩余比例 · 悬停刻度线查看按时均摊参考值 · 点击行内快速校准
+              百分比为剩余比例（Remaining %）· 点击任意一行可快速校准
             </span>
           </div>
           {viewMode === "accounts" ? (
@@ -558,6 +696,10 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
               accounts={data.accounts}
               now={now}
               recommendations={liveRecommendations}
+              collectorStatus={collectorStatus}
+              onConnectGoogleAccount={() => void handleConnectGoogleAccount()}
+              onRefreshAccount={(acc) => void handleRefreshCollector(acc.id)}
+              onReloginAccount={(acc) => void handleConnectGoogleAccount(acc.id)}
               onMoveAccount={handleMoveAccount}
               onEditAccount={(acc) =>
                 setDialogState({ open: true, mode: "edit", accountId: acc.id })
@@ -600,6 +742,8 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
       <SettingsSheet
         open={settingsOpen}
         settings={data.settings}
+        collectorStatus={collectorStatus}
+        onCollectorConfigChanged={() => void fetchCollectorStatus()}
         onClose={() => setSettingsOpen(false)}
         onSaved={handleSettingsSaved}
         onImported={handleBackupImported}

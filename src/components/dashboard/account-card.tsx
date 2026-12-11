@@ -1,6 +1,14 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, CreditCard, Laptop, Pencil } from "lucide-react";
+import * as React from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  LogIn,
+  MoreHorizontal,
+  Pencil,
+  RefreshCw,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
@@ -10,7 +18,6 @@ import {
 import { cn, formatBillingCountdown, formatCurrency, formatSyncAgo } from "@/lib/utils";
 import type {
   AccountDto,
-  AccountSyncStatus,
   PlanTier,
   QuotaPoolDto,
   QuotaStatus,
@@ -30,43 +37,18 @@ function getPlanBadgeVariant(tier: PlanTier): "ultra" | "pro" | "plus" | "second
   }
 }
 
-function getSyncMeta(
-  syncStatus: AccountSyncStatus,
-  lastSyncedAt: string | null,
-  lastSyncError: string | null,
-  now: Date,
-): { dotClass: string; label: string; title: string } | null {
-  if (syncStatus === "synced") {
-    const ago = lastSyncedAt ? formatSyncAgo(lastSyncedAt, now) : "刚刚";
-    return {
-      dotClass: "bg-emerald-500",
-      label: `同步 ${ago}`,
-      title: `自动同步正常（${ago}）`,
-    };
-  }
-  if (syncStatus === "needs_login") {
-    return {
-      dotClass: "bg-amber-500",
-      label: "需登录",
-      title: lastSyncError || "Google 登录态已失效，请打开对应 Chrome Profile 登录",
-    };
-  }
-  if (syncStatus === "error") {
-    return {
-      dotClass: "bg-rose-500",
-      label: "同步异常",
-      title: lastSyncError || "同步失败",
-    };
-  }
-  return null;
-}
-
 interface AccountCardProps {
   account: AccountDto;
   now: Date;
   recommendations: RecommendationItem[];
+  collectorAvailable: boolean;
+  isLocallyBound: boolean;
+  collectorBusy: boolean;
+  isRefreshingThisAccount: boolean;
   canMovePrev: boolean;
   canMoveNext: boolean;
+  onRefreshAccount: (account: AccountDto) => void;
+  onReloginAccount: (account: AccountDto) => void;
   onMovePrev: (account: AccountDto) => void;
   onMoveNext: (account: AccountDto) => void;
   onEditAccount: (account: AccountDto) => void;
@@ -81,8 +63,14 @@ export function AccountCard({
   account,
   now,
   recommendations,
+  collectorAvailable,
+  isLocallyBound,
+  collectorBusy,
+  isRefreshingThisAccount,
   canMovePrev,
   canMoveNext,
+  onRefreshAccount,
+  onReloginAccount,
   onMovePrev,
   onMoveNext,
   onEditAccount,
@@ -92,6 +80,27 @@ export function AccountCard({
   onQuickDecrement,
   onSetRemaining,
 }: AccountCardProps) {
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
   const corePools = account.pools.filter(
     (pool) => pool.layer === "core" && pool.enabled,
   );
@@ -101,12 +110,9 @@ export function AccountCard({
 
   const billingText = formatBillingCountdown(account.billingDay, now);
   const costText = formatCurrency(account.monthlyCost, account.currency);
-  const syncMeta = getSyncMeta(
-    account.syncStatus,
-    account.lastSyncedAt,
-    account.lastSyncError,
-    now,
-  );
+
+  const needsLoginAction =
+    collectorAvailable && (!isLocallyBound || account.syncStatus === "needs_login");
 
   const resolveHighlight = (poolId: string): "recommended" | "expiring" | null => {
     for (const rec of recommendations) {
@@ -132,16 +138,16 @@ export function AccountCard({
   );
 
   return (
-    <Card className="relative flex flex-col overflow-hidden">
+    <Card className="relative flex flex-col overflow-visible">
       <div
-        className="h-1 w-full"
+        className="h-1 w-full rounded-t-xl"
         style={{ backgroundColor: account.colorTag || "#3B82F6" }}
       />
 
-      <CardHeader className="space-y-1.5 px-4 pb-2 pt-3">
-        {/* Line 1: Account name + tier + reorder/edit */}
+      <CardHeader className="space-y-1 px-4 pb-2 pt-3">
+        {/* Line 1: Identity + Tier + Direct Sync Action + Overflow Menu */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-2">
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full"
               style={{ backgroundColor: account.colorTag || "#3B82F6" }}
@@ -153,90 +159,151 @@ export function AccountCard({
             <Badge variant={getPlanBadgeVariant(account.planTier)} className="shrink-0">
               {account.planTier}
             </Badge>
-            {account.ecosystemTags.slice(0, 2).map((tag) => (
-              <Badge
-                key={tag}
-                variant="outline"
-                className="hidden shrink-0 px-1.5 py-0 text-[10px] sm:inline-flex"
-              >
-                {tag}
-              </Badge>
-            ))}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              disabled={!canMovePrev}
-              onClick={() => onMovePrev(account)}
-              title="向前移动"
-              aria-label="向前移动账号"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--muted)] hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={!canMoveNext}
-              onClick={() => onMoveNext(account)}
-              title="向后移动"
-              aria-label="向后移动账号"
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--muted)] hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer"
-            >
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onEditAccount(account)}
-              title="编辑账号与扩展权益池"
-              aria-label="编辑账号"
-              className="flex h-7 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--muted)] cursor-pointer"
-            >
-              <Pencil className="h-3 w-3" />
-              <span>编辑</span>
-            </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {collectorAvailable ? (
+              needsLoginAction ? (
+                <button
+                  type="button"
+                  disabled={collectorBusy}
+                  onClick={() => onReloginAccount(account)}
+                  title={account.lastSyncError || "弹出本机 Chrome 窗口登录 Google"}
+                  className="inline-flex min-h-[40px] sm:min-h-[28px] items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 transition-colors hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  <LogIn className="h-3 w-3" />
+                  <span>{isLocallyBound ? "重新登录" : "登录同步"}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={collectorBusy}
+                  onClick={() => onRefreshAccount(account)}
+                  title="静默刷新该账号真实额度"
+                  className="inline-flex min-h-[40px] sm:min-h-[28px] items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-[11px] font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--muted)] hover:text-[var(--foreground)] disabled:opacity-50 cursor-pointer"
+                >
+                  <span>
+                    {account.lastSyncedAt
+                      ? formatSyncAgo(account.lastSyncedAt, now)
+                      : "刷新"}
+                  </span>
+                  <RefreshCw
+                    className={cn(
+                      "h-3 w-3",
+                      isRefreshingThisAccount && "animate-spin text-blue-500",
+                    )}
+                  />
+                </button>
+              )
+            ) : account.lastSyncedAt ? (
+              <span className="text-[11px] text-[var(--muted-foreground)]">
+                同步 {formatSyncAgo(account.lastSyncedAt, now)}
+              </span>
+            ) : null}
+
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                aria-label="账号操作菜单"
+                title="编辑与更多"
+                className="flex min-h-[40px] w-10 sm:min-h-[28px] sm:w-7 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+
+              {menuOpen ? (
+                <div
+                  role="menu"
+                  className="absolute right-0 z-20 mt-1 w-40 rounded-lg border border-[var(--border)] bg-[var(--card)] p-1 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onEditAccount(account);
+                    }}
+                    className="flex min-h-[40px] sm:min-h-[32px] w-full items-center gap-2 rounded-md px-2 text-left text-xs text-[var(--foreground)] hover:bg-[var(--muted)] cursor-pointer"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                    <span>编辑与扩展池</span>
+                  </button>
+                  {collectorAvailable ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={collectorBusy}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onReloginAccount(account);
+                      }}
+                      className="flex min-h-[40px] sm:min-h-[32px] w-full items-center gap-2 rounded-md px-2 text-left text-xs text-[var(--foreground)] hover:bg-[var(--muted)] disabled:opacity-40 cursor-pointer"
+                    >
+                      <LogIn className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      <span>重新登录 Google</span>
+                    </button>
+                  ) : null}
+                  {canMovePrev ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onMovePrev(account);
+                      }}
+                      className="flex min-h-[40px] sm:min-h-[32px] w-full items-center gap-2 rounded-md px-2 text-left text-xs text-[var(--foreground)] hover:bg-[var(--muted)] cursor-pointer"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      <span>向前移动</span>
+                    </button>
+                  ) : null}
+                  {canMoveNext ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onMoveNext(account);
+                      }}
+                      className="flex min-h-[40px] sm:min-h-[32px] w-full items-center gap-2 rounded-md px-2 text-left text-xs text-[var(--foreground)] hover:bg-[var(--muted)] cursor-pointer"
+                    >
+                      <ArrowRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      <span>向后移动</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
 
-        {/* Line 2: Profile / email / sync dot / billing & cost */}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[var(--muted-foreground)]">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
-            {account.chromeProfile ? (
-              <span className="inline-flex items-center gap-1">
-                <Laptop className="h-3 w-3" />
-                {account.chromeProfile}
-              </span>
-            ) : null}
+        {/* Line 2: Email hint + Billing / Cost + Sync Warning if any */}
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-[var(--muted-foreground)]">
+          <div className="flex min-w-0 items-center gap-2">
             {account.emailHint ? (
               <span className="truncate">{account.emailHint}</span>
+            ) : account.chromeProfile ? (
+              <span className="truncate">{account.chromeProfile}</span>
             ) : null}
-            {syncMeta ? (
+            {account.syncStatus === "error" && account.lastSyncError ? (
               <span
-                title={syncMeta.title}
-                className={cn(
-                  "inline-flex items-center gap-1 font-medium",
-                  account.syncStatus === "synced"
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : account.syncStatus === "needs_login"
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-rose-600 dark:text-rose-400",
-                )}
+                title={account.lastSyncError}
+                className="truncate text-rose-500"
               >
-                <span className={cn("h-1.5 w-1.5 rounded-full", syncMeta.dotClass)} />
-                {syncMeta.label}
+                · 同步异常
               </span>
             ) : null}
           </div>
 
           {billingText || costText ? (
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+              {costText ? <span>{costText}/月</span> : null}
               {billingText ? (
-                <span className="inline-flex items-center gap-1 rounded bg-[var(--muted)] px-1.5 py-0.5 font-medium text-[var(--foreground)]">
-                  <CreditCard className="h-3 w-3 text-[var(--muted-foreground)]" />
+                <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-medium text-[var(--foreground)]">
                   {billingText}
                 </span>
               ) : null}
-              {costText ? <span className="tabular-nums">{costText}/月</span> : null}
             </div>
           ) : null}
         </div>
@@ -245,7 +312,7 @@ export function AccountCard({
       <CardContent className="flex flex-1 flex-col gap-1.5 px-3 pb-3 pt-1">
         {corePools.length === 0 && optionalPools.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[var(--border)] px-3 py-5 text-center text-xs text-[var(--muted-foreground)]">
-            暂无已启用额度池，点击右上角「编辑」可添加或开启扩展池。
+            暂无已启用额度池，点击右上角「⋯」可配置扩展权益池。
           </div>
         ) : null}
 

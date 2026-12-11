@@ -2,7 +2,18 @@
 
 纯个人自用（单用户）的跨设备 Google AI 多账号权益与用量总控台（Next.js App Router + TypeScript + Prisma + Tailwind CSS）。
 
-## 核心特性（V1）
+## 本机一键登录与真实数据自动同步（推荐）
+
+无需安装 Chrome 扩展、无需配置密钥或手填邮箱，使用体验对齐 CC Switch：
+
+1. Windows 用户直接双击根目录 [`启动QuotaPilot.bat`](./启动QuotaPilot.bat)（或命令行运行 `pnpm dev`）打开 `http://localhost:3000`；
+2. 点击顶部 **`+ 添加 Google 账号`**，系统自动在本机 `%LOCALAPPDATA%\QuotaPilot\profiles` 下创建独立隔离的浏览器会话并弹出真实 Chrome 登录窗口；
+3. 在弹出窗口中正常登录您的 Google 账号，登录完成后将自动读取 **Google One（套餐/月费/扣费日）**、**Google Flow Credits** 与 **Gemini 网页限流状态** 并保存至云端数据库，随后自动关闭窗口；
+4. 后续支持后台静默定时刷新（默认每 60 分钟，可在右上角 **`⋯ → 采集设置、诊断与备份`** 中调整或关闭），手机或外网访问 Vercel 域名同样可查看最新真实数据。
+
+---
+
+## 核心特性（V1–V3 完整保留）
 
 - **1 秒极速校准**：主卡片内 4 档状态胶囊（满血 / 半血 / 紧张 / 限流）一键切换；点限流自动启动冷却倒计时并支持 `+1h/+3h/+5h`、`1分钟后`、`设为今日` 及具体时刻微调；数值池支持直接点击修改余量与快捷扣减。
 - **自动复位引擎**：支持 `rolling_cooldown`（滚动冷却）、`daily`（每日定点）、`monthly_day`（每月清零，自动截断月末）与 `manual` 4 种模式，前后端双重触发校准。

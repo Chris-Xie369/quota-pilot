@@ -129,3 +129,55 @@ export interface DashboardData {
   settings: AppSettingDto;
   serverTime: string;
 }
+
+export interface CollectorDiagnosticItem {
+  source: string | null;
+  url: string;
+  detectedEmail: string | null;
+  matched: boolean;
+  blocked: boolean;
+  summary: string;
+  warnings: string[];
+  bodyPreview: string;
+  capturedAt: string;
+}
+
+export interface CollectorStatusResponse {
+  availability: {
+    available: boolean;
+    chromePath: string | null;
+    reason?: string;
+  };
+  config: {
+    autoRefreshEnabled: boolean;
+    intervalMinutes: number;
+    includeCloudBilling: boolean;
+  };
+  boundAccountIds: string[];
+  job: {
+    busy: boolean;
+    jobKind: "connect" | "relogin" | "refresh_one" | "refresh_all" | null;
+    phase:
+      | "idle"
+      | "launching"
+      | "waiting_login"
+      | "collecting"
+      | "saving"
+      | "done"
+      | "needs_login"
+      | "error"
+      | "cancelled";
+    message: string;
+    targetAccountId: string | null;
+    startedAt: string | null;
+    finishedAt: string | null;
+    lastResult: {
+      ok: boolean;
+      accountId?: string;
+      email?: string;
+      summary?: string;
+      error?: string;
+    } | null;
+    lastDiagnostics: CollectorDiagnosticItem[];
+  };
+}
