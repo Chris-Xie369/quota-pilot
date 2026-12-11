@@ -22,6 +22,13 @@ export const resetTypeSchema = z.enum([
   "monthly_day",
   "manual",
 ]);
+export const accountSyncStatusSchema = z.enum([
+  "manual",
+  "synced",
+  "stale",
+  "needs_login",
+  "error",
+]);
 
 const optionalTrimmedString = z
   .string()
@@ -82,6 +89,7 @@ export const createPoolSchema = z.object({
     .optional(),
   mode: poolModeSchema,
   status: quotaStatusSchema.optional().default("full"),
+  percentage: z.number().min(0).max(100).optional(),
   remainingValue: z.number().min(0).max(10_000_000).nullish(),
   totalValue: z.number().min(0).max(10_000_000).nullish(),
   unit: z.string().trim().max(20).nullish(),
@@ -95,6 +103,8 @@ export const createPoolSchema = z.object({
     .regex(/^\d{1,2}:\d{2}$/)
     .nullish(),
   resetDayOfMonth: z.number().int().min(1).max(31).nullish(),
+  windowHours: z.number().positive().max(8760).nullish(),
+  windowLabel: z.string().trim().max(16).nullish(),
   alertDaysBeforeReset: z.number().int().min(0).max(30).optional(),
 });
 
@@ -102,6 +112,7 @@ export const updatePoolSchema = z.object({
   name: z.string().trim().min(1).max(60).optional(),
   enabled: z.boolean().optional(),
   status: quotaStatusSchema.optional(),
+  percentage: z.number().min(0).max(100).optional(),
   remainingValue: z.number().min(0).max(10_000_000).optional(),
   totalValue: z.number().min(0).max(10_000_000).optional(),
   delta: z.number().min(-10_000_000).max(10_000_000).optional(),
@@ -116,7 +127,9 @@ export const updatePoolSchema = z.object({
     .regex(/^\d{1,2}:\d{2}$/)
     .nullish(),
   resetDayOfMonth: z.number().int().min(1).max(31).nullish(),
-  nextResetAt: z.string().datetime().nullable().optional(),
+  windowHours: z.number().positive().max(8760).nullish(),
+  windowLabel: z.string().trim().max(16).nullish(),
+  nextResetAt: z.string().datetime({ offset: true }).nullable().optional(),
   adjustMinutes: z.number().int().min(-43_200).max(43_200).optional(),
   alertDaysBeforeReset: z.number().int().min(0).max(30).optional(),
 });
@@ -140,6 +153,7 @@ const backupPoolSchema = z.object({
   poolKey: z.string().trim().min(1).max(60),
   mode: poolModeSchema,
   status: quotaStatusSchema.nullable().optional(),
+  percentage: z.number().min(0).max(100).nullable().optional(),
   remainingValue: z.number().min(0).max(10_000_000).nullable().optional(),
   totalValue: z.number().min(0).max(10_000_000).nullable().optional(),
   unit: z.string().max(20).nullable().optional(),
@@ -149,7 +163,9 @@ const backupPoolSchema = z.object({
   cooldownHours: z.number().positive().max(720).nullable().optional(),
   dailyResetTime: z.string().max(10).nullable().optional(),
   resetDayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
-  nextResetAt: z.string().datetime().nullable().optional(),
+  windowHours: z.number().positive().max(8760).nullable().optional(),
+  windowLabel: z.string().max(16).nullable().optional(),
+  nextResetAt: z.string().datetime({ offset: true }).nullable().optional(),
   alertDaysBeforeReset: z.number().int().min(0).max(30).default(0),
   alertDismissedCycle: z.string().max(16).nullable().optional(),
   sortOrder: z.number().int().min(0).default(0),
@@ -158,6 +174,7 @@ const backupPoolSchema = z.object({
 
 const backupAccountSchema = z.object({
   id: z.string().uuid().optional(),
+  accountKey: z.string().trim().max(120).nullable().optional(),
   name: z.string().trim().min(1).max(60),
   emailHint: z.string().max(120).nullable().optional(),
   chromeProfile: z.string().max(120).nullable().optional(),
@@ -171,12 +188,15 @@ const backupAccountSchema = z.object({
   monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
   currency: z.enum(["USD", "CNY"]).nullable().optional(),
   billingAlertDismissedCycle: z.string().max(16).nullable().optional(),
+  lastSyncedAt: z.string().datetime({ offset: true }).nullable().optional(),
+  syncStatus: accountSyncStatusSchema.optional().default("manual"),
+  lastSyncError: z.string().max(240).nullable().optional(),
   sortOrder: z.number().int().min(0).default(0),
   pools: z.array(backupPoolSchema),
 });
 
 export const backupPayloadSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2)]),
   exportedAt: z.string().optional(),
   settings: z
     .object({
@@ -190,12 +210,14 @@ export const backupPayloadSchema = z.object({
 
 export const syncQuotaSchema = z
   .object({
+    mode: z.literal("single").optional(),
     accountId: z.string().uuid().optional(),
     accountName: z.string().trim().min(1).max(60).optional(),
     poolKey: z.string().trim().min(1).max(60),
     status: quotaStatusSchema.optional(),
+    percentage: z.number().min(0).max(100).optional(),
     remainingValue: z.number().min(0).max(10_000_000).optional(),
-    nextResetAt: z.string().datetime().nullable().optional(),
+    nextResetAt: z.string().datetime({ offset: true }).nullable().optional(),
   })
   .refine((data) => Boolean(data.accountId || data.accountName), {
     message: "必须提供 accountId 或 accountName",
@@ -203,9 +225,57 @@ export const syncQuotaSchema = z
   .refine(
     (data) =>
       data.status !== undefined ||
+      data.percentage !== undefined ||
       data.remainingValue !== undefined ||
       data.nextResetAt !== undefined,
     {
-      message: "至少提供 status、remainingValue 或 nextResetAt 之一",
+      message: "至少提供 status、percentage、remainingValue 或 nextResetAt 之一",
     },
   );
+
+export const syncBatchPoolSchema = z.object({
+  poolKey: z.string().trim().min(1).max(60),
+  category: poolCategorySchema.optional(),
+  layer: poolLayerSchema.optional(),
+  name: z.string().trim().min(1).max(60).optional(),
+  mode: poolModeSchema.optional(),
+  status: quotaStatusSchema.optional(),
+  percentage: z.number().min(0).max(100).optional(),
+  remainingValue: z.number().min(0).max(10_000_000).optional(),
+  totalValue: z.number().min(0).max(10_000_000).optional(),
+  unit: z.string().trim().max(20).nullable().optional(),
+  quickStep: z.number().positive().max(100_000).nullable().optional(),
+  quickStepSecondary: z.number().positive().max(100_000).nullable().optional(),
+  resetType: resetTypeSchema.optional(),
+  cooldownHours: z.number().positive().max(720).nullable().optional(),
+  dailyResetTime: z
+    .string()
+    .trim()
+    .regex(/^\d{1,2}:\d{2}$/)
+    .nullable()
+    .optional(),
+  resetDayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
+  windowHours: z.number().positive().max(8760).nullable().optional(),
+  windowLabel: z.string().trim().max(16).nullable().optional(),
+  nextResetAt: z.string().datetime({ offset: true }).nullable().optional(),
+});
+
+export const syncQuotaBatchSchema = z.object({
+  mode: z.literal("batch"),
+  accountKey: z.string().trim().min(1, "accountKey 不能为空").max(120),
+  source: z.string().trim().max(40).optional(),
+  account: z
+    .object({
+      defaultName: z.string().trim().min(1).max(60).optional(),
+      emailHint: optionalTrimmedString,
+      chromeProfile: optionalTrimmedString,
+      planTier: planTierSchema.optional(),
+      monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
+      currency: z.enum(["USD", "CNY"]).nullable().optional(),
+      billingDay: z.number().int().min(1).max(31).nullable().optional(),
+    })
+    .optional(),
+  syncStatus: accountSyncStatusSchema.optional().default("synced"),
+  syncError: z.string().trim().max(240).nullable().optional(),
+  pools: z.array(syncBatchPoolSchema).max(40).default([]),
+});

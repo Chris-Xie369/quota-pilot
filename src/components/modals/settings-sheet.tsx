@@ -75,10 +75,13 @@ export function SettingsSheet({
       ? window.location.origin
       : "http://localhost:3000";
 
-  const curlSnippet = `curl -X POST "${origin}/api/v1/quota/sync" \\
+  const curlSnippet = `# V2 批量自动同步（扩展 / 脚本推荐）
+curl -X POST "${origin}/api/v1/quota/sync" \\
   -H "Content-Type: application/json" \\
   -H "X-API-Key: <YOUR_SYNC_API_KEY>" \\
-  -d '{"accountName":"主号-工作","poolKey":"ag_gemini","status":"limited"}'`;
+  -d '{"mode":"batch","account":{"accountKey":"work@gmail.com","emailHint":"work@gmail.com","planTier":"AI Pro"},"pools":[{"poolKey":"flow_credits","remainingValue":850,"totalValue":1000}]}'
+
+# 连通性测试：GET ${origin}/api/v1/quota/sync/status`;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -145,13 +148,14 @@ export function SettingsSheet({
     try {
       const text = await file.text();
       const parsed: unknown = JSON.parse(text);
+      const version = (parsed as { schemaVersion?: unknown }).schemaVersion;
       if (
         !parsed ||
         typeof parsed !== "object" ||
-        (parsed as { schemaVersion?: unknown }).schemaVersion !== 1 ||
+        (version !== 1 && version !== 2) ||
         !Array.isArray((parsed as { accounts?: unknown }).accounts)
       ) {
-        throw new Error("无效的 QuotaPilot 备份文件（需包含 schemaVersion: 1 与 accounts 数组）");
+        throw new Error("无效的 QuotaPilot 备份文件（需包含 schemaVersion: 1 或 2 与 accounts 数组）");
       }
 
       const accountsArr = (

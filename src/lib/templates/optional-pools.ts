@@ -130,6 +130,19 @@ export function buildOptionalTemplatePool(
     timeZone,
   );
 
+  const windowHours =
+    tpl.resetType === "daily"
+      ? 24
+      : tpl.resetType === "rolling_cooldown"
+        ? (tpl.cooldownHours ?? 5)
+        : undefined;
+  const windowLabel =
+    tpl.resetType === "daily"
+      ? "每日"
+      : tpl.resetType === "rolling_cooldown"
+        ? `${tpl.cooldownHours ?? 5}h`
+        : undefined;
+
   if (tpl.mode === "status") {
     return {
       category: tpl.category,
@@ -139,9 +152,12 @@ export function buildOptionalTemplatePool(
       poolKey: tpl.poolKey,
       mode: "status",
       status: "full",
+      percentage: 100,
       resetType: tpl.resetType,
       cooldownHours: tpl.cooldownHours,
       dailyResetTime: tpl.dailyResetTime,
+      windowHours,
+      windowLabel,
       nextResetAt,
       alertDaysBeforeReset: 0,
       sortOrder: tpl.sortOrder,
@@ -157,6 +173,7 @@ export function buildOptionalTemplatePool(
     name: tpl.name,
     poolKey: tpl.poolKey,
     mode: "numeric",
+    percentage: 100,
     remainingValue: total,
     totalValue: total,
     unit: tpl.unit,
@@ -164,6 +181,8 @@ export function buildOptionalTemplatePool(
     quickStepSecondary: tpl.quickStepSecondary,
     resetType: tpl.resetType,
     dailyResetTime: tpl.dailyResetTime,
+    windowHours,
+    windowLabel,
     nextResetAt,
     alertDaysBeforeReset: 0,
     sortOrder: tpl.sortOrder,

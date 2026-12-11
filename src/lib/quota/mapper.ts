@@ -1,6 +1,7 @@
 import type { Account, AppSetting, QuotaPool } from "@prisma/client";
 import type {
   AccountDto,
+  AccountSyncStatus,
   AppSettingDto,
   PlanTier,
   PoolCategory,
@@ -19,7 +20,9 @@ export function parseEcosystemTags(jsonStr: string | null | undefined): string[]
   try {
     const parsed: unknown = JSON.parse(jsonStr);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+    return parsed.filter(
+      (item): item is string => typeof item === "string" && item.trim().length > 0,
+    );
   } catch {
     return [];
   }
@@ -36,6 +39,7 @@ export function mapPoolToDto(pool: QuotaPool): QuotaPoolDto {
     poolKey: pool.poolKey,
     mode: pool.mode as PoolMode,
     status: (pool.status as QuotaStatus | null) ?? null,
+    percentage: pool.percentage ?? null,
     remainingValue: pool.remainingValue ?? null,
     totalValue: pool.totalValue ?? null,
     unit: pool.unit ?? null,
@@ -45,6 +49,8 @@ export function mapPoolToDto(pool: QuotaPool): QuotaPoolDto {
     cooldownHours: pool.cooldownHours ?? null,
     dailyResetTime: pool.dailyResetTime ?? null,
     resetDayOfMonth: pool.resetDayOfMonth ?? null,
+    windowHours: pool.windowHours ?? null,
+    windowLabel: pool.windowLabel ?? null,
     nextResetAt: pool.nextResetAt ? pool.nextResetAt.toISOString() : null,
     alertDaysBeforeReset: pool.alertDaysBeforeReset,
     alertDismissedCycle: pool.alertDismissedCycle ?? null,
@@ -57,6 +63,7 @@ export function mapPoolToDto(pool: QuotaPool): QuotaPoolDto {
 export function mapAccountToDto(account: AccountWithPools): AccountDto {
   return {
     id: account.id,
+    accountKey: account.accountKey ?? null,
     name: account.name,
     emailHint: account.emailHint ?? null,
     chromeProfile: account.chromeProfile ?? null,
@@ -67,6 +74,9 @@ export function mapAccountToDto(account: AccountWithPools): AccountDto {
     monthlyCost: account.monthlyCost ?? null,
     currency: account.currency ?? null,
     billingAlertDismissedCycle: account.billingAlertDismissedCycle ?? null,
+    lastSyncedAt: account.lastSyncedAt ? account.lastSyncedAt.toISOString() : null,
+    syncStatus: (account.syncStatus as AccountSyncStatus) ?? "manual",
+    lastSyncError: account.lastSyncError ?? null,
     sortOrder: account.sortOrder,
     createdAt: account.createdAt.toISOString(),
     updatedAt: account.updatedAt.toISOString(),

@@ -15,6 +15,12 @@ export type PoolMode = "status" | "numeric";
 export type QuotaStatus = "full" | "half" | "low" | "limited";
 export type ResetType = "rolling_cooldown" | "daily" | "monthly_day" | "manual";
 export type UpdateSource = "manual" | "api" | "auto_reset";
+export type AccountSyncStatus =
+  | "manual"
+  | "synced"
+  | "stale"
+  | "needs_login"
+  | "error";
 
 export interface QuotaPoolDto {
   id: string;
@@ -26,6 +32,7 @@ export interface QuotaPoolDto {
   poolKey: string;
   mode: PoolMode;
   status: QuotaStatus | null;
+  percentage: number | null;
   remainingValue: number | null;
   totalValue: number | null;
   unit: string | null;
@@ -35,6 +42,8 @@ export interface QuotaPoolDto {
   cooldownHours: number | null;
   dailyResetTime: string | null;
   resetDayOfMonth: number | null;
+  windowHours: number | null;
+  windowLabel: string | null;
   nextResetAt: string | null;
   alertDaysBeforeReset: number;
   alertDismissedCycle: string | null;
@@ -45,6 +54,7 @@ export interface QuotaPoolDto {
 
 export interface AccountDto {
   id: string;
+  accountKey: string | null;
   name: string;
   emailHint: string | null;
   chromeProfile: string | null;
@@ -55,6 +65,9 @@ export interface AccountDto {
   monthlyCost: number | null;
   currency: string | null;
   billingAlertDismissedCycle: string | null;
+  lastSyncedAt: string | null;
+  syncStatus: AccountSyncStatus;
+  lastSyncError: string | null;
   sortOrder: number;
   createdAt: string;
   updatedAt: string;
@@ -78,6 +91,7 @@ export interface RecommendationCandidate {
   poolKey: string;
   poolName: string;
   status: QuotaStatus | null;
+  percentage: number;
   nextResetAt: string | null;
   expiringSoon: boolean;
 }

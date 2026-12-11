@@ -193,6 +193,7 @@ export type PoolResetEvaluationInput = Pick<
 
 export interface PoolResetPatch {
   status?: QuotaStatus;
+  percentage: number;
   remainingValue?: number;
   nextResetAt: Date | null;
   alertDismissedCycle?: null;
@@ -221,6 +222,7 @@ export function evaluatePoolReset(
   if (mode === "status") {
     return {
       status: "full",
+      percentage: 100,
       nextResetAt,
       lastUpdatedBy: "auto_reset",
     };
@@ -228,6 +230,7 @@ export function evaluatePoolReset(
 
   return {
     remainingValue: pool.totalValue ?? pool.remainingValue ?? 0,
+    percentage: 100,
     nextResetAt,
     alertDismissedCycle: null,
     lastUpdatedBy: "auto_reset",

@@ -18,6 +18,7 @@ export interface PoolSeedInput {
   poolKey: string;
   mode: PoolMode;
   status?: "full" | "half" | "low" | "limited";
+  percentage?: number;
   remainingValue?: number;
   totalValue?: number;
   unit?: string;
@@ -27,6 +28,8 @@ export interface PoolSeedInput {
   cooldownHours?: number;
   dailyResetTime?: string;
   resetDayOfMonth?: number;
+  windowHours?: number;
+  windowLabel?: string;
   nextResetAt?: Date | null;
   alertDaysBeforeReset: number;
   sortOrder: number;
@@ -111,8 +114,11 @@ export function buildCoreTemplatePools(
       poolKey: "gemini_web",
       mode: "status",
       status: "full",
+      percentage: 100,
       resetType: "rolling_cooldown",
       cooldownHours: 5,
+      windowHours: 5,
+      windowLabel: "5h",
       nextResetAt: null,
       alertDaysBeforeReset: 0,
       sortOrder: 0,
@@ -126,8 +132,11 @@ export function buildCoreTemplatePools(
       poolKey: "ag_gemini",
       mode: "status",
       status: "full",
+      percentage: 100,
       resetType: "rolling_cooldown",
       cooldownHours: 5,
+      windowHours: 5,
+      windowLabel: "5h",
       nextResetAt: null,
       alertDaysBeforeReset: 0,
       sortOrder: 1,
@@ -144,8 +153,11 @@ export function buildCoreTemplatePools(
       poolKey: "ag_claude",
       mode: "status",
       status: "full",
+      percentage: 100,
       resetType: "rolling_cooldown",
       cooldownHours: 5,
+      windowHours: 5,
+      windowLabel: "5h",
       nextResetAt: null,
       alertDaysBeforeReset: 0,
       sortOrder: 2,
@@ -163,6 +175,7 @@ export function buildCoreTemplatePools(
       name: "Google Flow Credits",
       poolKey: "flow_credits",
       mode: "numeric",
+      percentage: 100,
       remainingValue: flowTotal,
       totalValue: flowTotal,
       unit: "Credits",
@@ -170,6 +183,8 @@ export function buildCoreTemplatePools(
       quickStepSecondary: 100,
       resetType: "monthly_day",
       resetDayOfMonth: resetDay,
+      windowHours: 720,
+      windowLabel: "月度",
       nextResetAt: monthlyResetAt,
       alertDaysBeforeReset: 5,
       sortOrder: 3,
@@ -186,6 +201,7 @@ export function buildCoreTemplatePools(
       name: "Google Cloud 月度赠金",
       poolKey: "cloud_credit",
       mode: "numeric",
+      percentage: 100,
       remainingValue: cloudTotal,
       totalValue: cloudTotal,
       unit: "USD",
@@ -193,6 +209,8 @@ export function buildCoreTemplatePools(
       quickStepSecondary: 5,
       resetType: "monthly_day",
       resetDayOfMonth: resetDay,
+      windowHours: 720,
+      windowLabel: "月度",
       nextResetAt: monthlyResetAt,
       alertDaysBeforeReset: 5,
       sortOrder: 4,

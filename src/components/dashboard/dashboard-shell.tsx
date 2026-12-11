@@ -2,14 +2,15 @@
 
 import * as React from "react";
 import { Info } from "lucide-react";
-import { TopNav } from "@/components/layout/top-nav";
-import { AlertBanner } from "@/components/dashboard/alert-banner";
-import { RecommendationBar } from "@/components/dashboard/recommendation-bar";
+import { TopNav, type DashboardViewMode } from "@/components/layout/top-nav";
+import { CompactSummaryBar } from "@/components/dashboard/compact-summary-bar";
 import { AccountGrid } from "@/components/dashboard/account-grid";
+import { BenefitGroupView } from "@/components/dashboard/benefit-group-view";
 import { AccountDialog } from "@/components/modals/account-dialog";
 import { SettingsSheet } from "@/components/modals/settings-sheet";
-import type { PoolUpdatePayload } from "@/components/pools/status-pool-row";
+import type { PoolUpdatePayload } from "@/components/pools/compact-pool-row";
 import { computeAlerts } from "@/lib/quota/alerts";
+import { percentageToStatus, statusToPercentage } from "@/lib/quota/pace";
 import { computeRecommendations } from "@/lib/quota/recommender";
 import type {
   AccountDto,
@@ -43,7 +44,42 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
   });
 
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [viewMode, setViewMode] = React.useState<DashboardViewMode>("accounts");
   const isResettingRef = React.useRef(false);
+
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("qp_view_mode");
+      if (saved === "accounts" || saved === "benefits") {
+        setViewMode(saved);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleViewModeChange = React.useCallback((nextMode: DashboardViewMode) => {
+    setViewMode(nextMode);
+    try {
+      window.localStorage.setItem("qp_view_mode", nextMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const latestSyncedAt = React.useMemo(() => {
+    let latestMs = -1;
+    let latestIso: string | null = null;
+    for (const acc of data.accounts) {
+      if (!acc.lastSyncedAt) continue;
+      const ms = new Date(acc.lastSyncedAt).getTime();
+      if (!Number.isNaN(ms) && ms > latestMs) {
+        latestMs = ms;
+        latestIso = acc.lastSyncedAt;
+      }
+    }
+    return latestIso;
+  }, [data.accounts]);
 
   const editingAccount = React.useMemo(
     () => data.accounts.find((a) => a.id === dialogState.accountId) ?? null,
@@ -182,12 +218,38 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
     const optimisticPool: QuotaPoolDto = {
       ...pool,
       status: nextStatus,
+      percentage: statusToPercentage(nextStatus),
       nextResetAt: optimisticResetAt,
       lastUpdatedBy: "manual",
       updatedAt: nowIso,
     };
 
     void patchPoolRequest(pool, optimisticPool, { status: nextStatus });
+  };
+
+  const handleSetPercentage = (pool: QuotaPoolDto, percentage: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(percentage)));
+    const nowIso = new Date().toISOString();
+    let optimisticResetAt = pool.nextResetAt;
+
+    const derivedStatus = percentageToStatus(clamped);
+    if (derivedStatus === "limited" && pool.resetType === "rolling_cooldown") {
+      const hours = pool.cooldownHours && pool.cooldownHours > 0 ? pool.cooldownHours : 5;
+      optimisticResetAt = new Date(Date.now() + hours * 3_600_000).toISOString();
+    } else if (derivedStatus === "full" && pool.resetType === "rolling_cooldown") {
+      optimisticResetAt = null;
+    }
+
+    const optimisticPool: QuotaPoolDto = {
+      ...pool,
+      percentage: clamped,
+      status: pool.mode === "status" ? derivedStatus : pool.status,
+      nextResetAt: optimisticResetAt,
+      lastUpdatedBy: "manual",
+      updatedAt: nowIso,
+    };
+
+    void patchPoolRequest(pool, optimisticPool, { percentage: clamped });
   };
 
   const handleUpdatePool = async (
@@ -211,7 +273,21 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
 
     const optimisticPool: QuotaPoolDto = {
       ...pool,
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.status !== undefined
+        ? {
+            status: patch.status,
+            percentage: statusToPercentage(patch.status),
+          }
+        : {}),
+      ...(patch.percentage !== undefined
+        ? {
+            percentage: patch.percentage,
+            status:
+              pool.mode === "status"
+                ? percentageToStatus(patch.percentage)
+                : pool.status,
+          }
+        : {}),
       nextResetAt: optimisticResetAt,
       lastUpdatedBy: "manual",
       updatedAt: new Date(nowMs).toISOString(),
@@ -223,9 +299,14 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
   const handleQuickDecrement = (pool: QuotaPoolDto, step: number) => {
     const current = pool.remainingValue ?? 0;
     const nextValue = Math.max(0, Number((current - step).toFixed(4)));
+    const nextPercentage =
+      pool.totalValue && pool.totalValue > 0
+        ? Math.max(0, Math.min(100, Math.round((nextValue / pool.totalValue) * 100)))
+        : pool.percentage;
     const optimisticPool: QuotaPoolDto = {
       ...pool,
       remainingValue: nextValue,
+      percentage: nextPercentage,
       lastUpdatedBy: "manual",
       updatedAt: new Date().toISOString(),
     };
@@ -235,9 +316,14 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
 
   const handleSetRemaining = (pool: QuotaPoolDto, remainingValue: number) => {
     const clamped = Math.max(0, Number(remainingValue.toFixed(4)));
+    const nextPercentage =
+      pool.totalValue && pool.totalValue > 0
+        ? Math.max(0, Math.min(100, Math.round((clamped / pool.totalValue) * 100)))
+        : pool.percentage;
     const optimisticPool: QuotaPoolDto = {
       ...pool,
       remainingValue: clamped,
+      percentage: nextPercentage,
       lastUpdatedBy: "manual",
       updatedAt: new Date().toISOString(),
     };
@@ -413,6 +499,10 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
   return (
     <div className="min-h-screen bg-[var(--background)]">
       <TopNav
+        viewMode={viewMode}
+        onViewModeChange={handleViewModeChange}
+        lastSyncedAt={latestSyncedAt}
+        now={now}
         onAddAccount={() =>
           setDialogState({ open: true, mode: "create", accountId: null })
         }
@@ -420,7 +510,7 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
         onLock={() => void handleLock()}
       />
 
-      <main className="mx-auto max-w-7xl space-y-5 px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-7xl space-y-3.5 px-4 py-4 sm:px-6">
         {notice ? (
           <div
             className={
@@ -443,34 +533,53 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
           </div>
         ) : null}
 
-        {/* 第一区块：防浪费预警条（无风险时自动隐藏） */}
-        <AlertBanner alerts={liveAlerts} onDismiss={handleDismissAlert} />
+        {/* 紧凑摘要条：防浪费预警 + 当前最优用号建议 */}
+        <CompactSummaryBar
+          alerts={liveAlerts}
+          recommendations={liveRecommendations}
+          now={now}
+          onDismissAlert={handleDismissAlert}
+        />
 
-        {/* 第二区块：「现在该用哪个号」智能选号推荐 */}
-        <RecommendationBar items={liveRecommendations} now={now} />
-
-        {/* 第三区块：账号卡片矩阵 */}
-        <section aria-label="账号额度矩阵" className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h1 className="text-sm font-semibold text-[var(--muted-foreground)]">
-              账号矩阵（共 {data.accounts.length} 个账号）
+        {/* 主视图：按账号矩阵 / 按权益聚合对比 */}
+        <section aria-label="额度主视图" className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h1 className="text-xs font-semibold text-[var(--muted-foreground)] sm:text-sm">
+              {viewMode === "accounts"
+                ? `账号矩阵（共 ${data.accounts.length} 个账号）`
+                : `按权益对比（共 ${data.accounts.length} 个账号）`}
             </h1>
-            <span className="text-xs text-[var(--muted-foreground)]">
-              点击胶囊 1 秒切换状态 · 点击数字可直接修改余量
+            <span className="text-[11px] text-[var(--muted-foreground)]">
+              百分比均代表剩余比例 · 悬停刻度线查看按时均摊参考值 · 点击行内快速校准
             </span>
           </div>
-          <AccountGrid
-            accounts={data.accounts}
-            now={now}
-            onMoveAccount={handleMoveAccount}
-            onEditAccount={(acc) =>
-              setDialogState({ open: true, mode: "edit", accountId: acc.id })
-            }
-            onStatusChange={handleStatusChange}
-            onUpdatePool={handleUpdatePool}
-            onQuickDecrement={handleQuickDecrement}
-            onSetRemaining={handleSetRemaining}
-          />
+          {viewMode === "accounts" ? (
+            <AccountGrid
+              accounts={data.accounts}
+              now={now}
+              recommendations={liveRecommendations}
+              onMoveAccount={handleMoveAccount}
+              onEditAccount={(acc) =>
+                setDialogState({ open: true, mode: "edit", accountId: acc.id })
+              }
+              onStatusChange={handleStatusChange}
+              onSetPercentage={handleSetPercentage}
+              onUpdatePool={handleUpdatePool}
+              onQuickDecrement={handleQuickDecrement}
+              onSetRemaining={handleSetRemaining}
+            />
+          ) : (
+            <BenefitGroupView
+              accounts={data.accounts}
+              recommendations={liveRecommendations}
+              now={now}
+              onStatusChange={handleStatusChange}
+              onSetPercentage={handleSetPercentage}
+              onUpdatePool={handleUpdatePool}
+              onQuickDecrement={handleQuickDecrement}
+              onSetRemaining={handleSetRemaining}
+            />
+          )}
         </section>
       </main>
 

@@ -1,8 +1,8 @@
+import { resolvePoolPercentage } from "@/lib/quota/pace";
 import type {
   AccountDto,
   AppSettingDto,
   QuotaPoolDto,
-  QuotaStatus,
   RecommendationCandidate,
   RecommendationItem,
 } from "@/types/quota";
@@ -14,33 +14,16 @@ interface SceneEntry {
 
 const PREFERRED_SCENE_ORDER = ["ag_gemini", "ag_claude", "gemini_web"];
 
-function getStatusScore(status: QuotaStatus | null): number {
-  switch (status) {
-    case "full":
-      return 3;
-    case "half":
-      return 2;
-    case "low":
-      return 1;
-    case "limited":
-    default:
-      return 0;
-  }
-}
-
 function getPoolCapacityScore(pool: QuotaPoolDto): number {
-  if (pool.mode === "status") {
-    return getStatusScore(pool.status);
-  }
-  const total = pool.totalValue ?? 0;
-  const remaining = pool.remainingValue ?? 0;
-  if (total <= 0 || remaining <= 0) return 0;
-  return (remaining / total) * 3;
+  return resolvePoolPercentage(pool);
 }
 
 function isPoolAvailable(pool: QuotaPoolDto): boolean {
   if (!pool.enabled) return false;
   if (pool.mode === "status") {
+    if (pool.percentage !== null && pool.percentage !== undefined) {
+      return pool.percentage > 0 && pool.status !== "limited";
+    }
     return pool.status !== "limited";
   }
   return (pool.remainingValue ?? 0) > 0;
@@ -54,10 +37,7 @@ function isExpiringSoonCandidate(
   if (msUntilReset === null || msUntilReset <= 0 || msUntilReset > expiringSoonWindowMs) {
     return false;
   }
-  if (pool.mode === "status") {
-    return pool.status === "full" || pool.status === "half";
-  }
-  return getPoolCapacityScore(pool) >= 1.5;
+  return resolvePoolPercentage(pool) >= 50;
 }
 
 export function computeRecommendations(
@@ -161,6 +141,7 @@ export function computeRecommendations(
         poolKey: winner.pool.poolKey,
         poolName: winner.pool.name,
         status: winner.pool.status,
+        percentage: winner.capacityScore,
         nextResetAt: winner.pool.nextResetAt,
         expiringSoon: winner.expiringSoon,
       };

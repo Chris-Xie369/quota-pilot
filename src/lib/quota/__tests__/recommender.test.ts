@@ -21,6 +21,7 @@ function makePool(overrides: Partial<QuotaPoolDto>): QuotaPoolDto {
     poolKey: overrides.poolKey ?? "ag_gemini",
     mode: "status",
     status: "full",
+    percentage: overrides.percentage ?? null,
     remainingValue: null,
     totalValue: null,
     unit: null,
@@ -30,6 +31,8 @@ function makePool(overrides: Partial<QuotaPoolDto>): QuotaPoolDto {
     cooldownHours: 5,
     dailyResetTime: null,
     resetDayOfMonth: null,
+    windowHours: overrides.windowHours ?? 5,
+    windowLabel: overrides.windowLabel ?? "5h",
     nextResetAt: null,
     alertDaysBeforeReset: 0,
     alertDismissedCycle: null,
@@ -48,6 +51,7 @@ function makeAccount(
 ): AccountDto {
   return {
     id,
+    accountKey: null,
     name,
     emailHint: null,
     chromeProfile: `${name} Profile`,
@@ -58,6 +62,9 @@ function makeAccount(
     monthlyCost: 19.99,
     currency: "USD",
     billingAlertDismissedCycle: null,
+    lastSyncedAt: null,
+    syncStatus: "manual",
+    lastSyncError: null,
     sortOrder,
     createdAt: "2026-12-10T10:00:00.000Z",
     updatedAt: "2026-12-10T10:00:00.000Z",
@@ -159,5 +166,21 @@ describe("computeRecommendations", () => {
       accountName: "快解封号",
       nextResetAt: "2026-12-10T10:45:00.000Z",
     });
+  });
+
+  it("ranks exact percentages accurately (98% beats 65%)", () => {
+    const now = new Date("2026-12-10T10:00:00.000Z");
+    const accounts: AccountDto[] = [
+      makeAccount("acc-1", "65%号", 0, [
+        makePool({ id: "p1", accountId: "acc-1", status: "half", percentage: 65 }),
+      ]),
+      makeAccount("acc-2", "98%号", 1, [
+        makePool({ id: "p2", accountId: "acc-2", status: "full", percentage: 98 }),
+      ]),
+    ];
+
+    const recs = computeRecommendations(accounts, BASE_SETTINGS, now);
+    expect(recs[0]?.best?.accountName).toBe("98%号");
+    expect(recs[0]?.best?.percentage).toBe(98);
   });
 });

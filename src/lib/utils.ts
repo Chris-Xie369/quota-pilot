@@ -36,6 +36,52 @@ export function formatCountdown(
 }
 
 /**
+ * Compact CC Switch-style countdown token (e.g. "3d15h", "2h15m", "15m", "到期").
+ */
+export function formatCompactCountdown(
+  isoString: string | null | undefined,
+  now: Date = new Date(),
+): string | null {
+  if (!isoString) return null;
+  const target = new Date(isoString);
+  if (Number.isNaN(target.getTime())) return null;
+
+  const diffMs = target.getTime() - now.getTime();
+  if (diffMs <= 0) return "到期";
+
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+
+  if (days >= 1) {
+    return hours > 0 ? `${days}d${hours}h` : `${days}d`;
+  }
+  if (hours >= 1) {
+    return minutes > 0 ? `${hours}h${minutes}m` : `${hours}h`;
+  }
+  return `${Math.max(1, totalMinutes)}m`;
+}
+
+export function formatSyncAgo(
+  isoString: string | null | undefined,
+  now: Date = new Date(),
+): string | null {
+  if (!isoString) return null;
+  const target = new Date(isoString);
+  if (Number.isNaN(target.getTime())) return null;
+
+  const diffMs = Math.max(0, now.getTime() - target.getTime());
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes}m前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h前`;
+  const days = Math.floor(hours / 24);
+  return `${days}d前`;
+}
+
+/**
  * Compute days remaining until the next monthly billing day.
  */
 export function getDaysUntilBilling(

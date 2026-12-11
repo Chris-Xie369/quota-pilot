@@ -2,12 +2,17 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { mapPoolToDto } from "@/lib/quota/mapper";
 import {
+  clampPercentage,
+  percentageToStatus,
+  statusToPercentage,
+} from "@/lib/quota/pace";
+import {
   computeCooldownReset,
   computeInitialNextResetAt,
   getAppTimeZone,
 } from "@/lib/quota/reset-engine";
 import { updatePoolSchema } from "@/lib/validators";
-import type { ResetType } from "@/types/quota";
+import type { QuotaStatus, ResetType } from "@/types/quota";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +54,18 @@ export async function PATCH(
         ? input.resetDayOfMonth
         : existing.resetDayOfMonth;
 
+    let nextStatus: QuotaStatus | undefined = input.status;
+    let nextPercentage: number | undefined =
+      input.percentage !== undefined ? clampPercentage(input.percentage) : undefined;
+
+    if (existing.mode === "status") {
+      if (nextPercentage !== undefined && nextStatus === undefined) {
+        nextStatus = percentageToStatus(nextPercentage);
+      } else if (nextStatus !== undefined && nextPercentage === undefined) {
+        nextPercentage = statusToPercentage(nextStatus);
+      }
+    }
+
     let nextResetAt: Date | null | undefined = undefined;
 
     if (input.nextResetAt !== undefined) {
@@ -59,7 +76,7 @@ export async function PATCH(
           ? existing.nextResetAt
           : now;
       nextResetAt = new Date(base.getTime() + input.adjustMinutes * 60_000);
-    } else if (input.status === "limited") {
+    } else if (nextStatus === "limited") {
       if (effectiveResetType === "rolling_cooldown") {
         nextResetAt = computeCooldownReset(effectiveCooldownHours, now);
       } else if (
@@ -77,7 +94,8 @@ export async function PATCH(
         );
       }
     } else if (
-      input.status === "full" &&
+      nextStatus === "full" &&
+      (nextPercentage === undefined || nextPercentage >= 100) &&
       effectiveResetType === "rolling_cooldown"
     ) {
       nextResetAt = null;
@@ -109,12 +127,21 @@ export async function PATCH(
       nextRemaining = Math.max(0, Number((base + input.delta).toFixed(4)));
     }
 
+    if (existing.mode === "numeric") {
+      const effectiveTotal = input.totalValue ?? existing.totalValue ?? 0;
+      const effectiveRemaining = nextRemaining ?? existing.remainingValue ?? 0;
+      if (effectiveTotal > 0 && nextPercentage === undefined) {
+        nextPercentage = clampPercentage((effectiveRemaining / effectiveTotal) * 100);
+      }
+    }
+
     const updated = await prisma.quotaPool.update({
       where: { id },
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+        ...(nextPercentage !== undefined ? { percentage: nextPercentage } : {}),
         ...(nextRemaining !== undefined ? { remainingValue: nextRemaining } : {}),
         ...(input.totalValue !== undefined ? { totalValue: input.totalValue } : {}),
         ...(input.unit !== undefined ? { unit: input.unit } : {}),
@@ -131,6 +158,12 @@ export async function PATCH(
           : {}),
         ...(input.resetDayOfMonth !== undefined
           ? { resetDayOfMonth: input.resetDayOfMonth }
+          : {}),
+        ...(input.windowHours !== undefined
+          ? { windowHours: input.windowHours }
+          : {}),
+        ...(input.windowLabel !== undefined
+          ? { windowLabel: input.windowLabel }
           : {}),
         ...(nextResetAt !== undefined ? { nextResetAt } : {}),
         ...(input.alertDaysBeforeReset !== undefined

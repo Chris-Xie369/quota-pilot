@@ -14,6 +14,7 @@ datasource db {
 
 model Account {
   id                         String      @id @default(uuid())
+  accountKey                 String?     @unique            // 同步唯一匹配键（如规范化小写邮箱）
   name                       String
   emailHint                  String?
   chromeProfile              String?
@@ -24,6 +25,9 @@ model Account {
   monthlyCost                Float?
   currency                   String?     @default("USD")    // 'USD' | 'CNY'
   billingAlertDismissedCycle String?                        // 如 "2026-12"，当期已忽略扣费提醒
+  lastSyncedAt               DateTime?                      // 最近一次外部自动同步成功时间
+  syncStatus                 String      @default("manual") // 'manual' | 'synced' | 'stale' | 'needs_login' | 'error'
+  lastSyncError              String?                        // 最近同步异常摘要
   sortOrder                  Int         @default(0)
   createdAt                  DateTime    @default(now())
   updatedAt                  DateTime    @updatedAt
@@ -45,6 +49,7 @@ model QuotaPool {
 
   // 状态型字段
   status               String?   @default("full")   // 'full' | 'half' | 'low' | 'limited'
+  percentage           Float?                       // 0-100 精确剩余比例（Remaining %）
 
   // 数值型字段
   remainingValue       Float?
@@ -58,6 +63,8 @@ model QuotaPool {
   cooldownHours        Float?                       // 滚动冷却小时数，如 5 / 24
   dailyResetTime       String?                      // 每日重置时刻，如 "00:00"
   resetDayOfMonth      Int?                         // 每月清零日 (1-31)
+  windowHours          Float?                       // 周期总时长（小时，如 5 / 168 / 24 / 720）
+  windowLabel          String?                      // 紧凑窗口标签（如 "5h" / "7d" / "每日" / "月度"）
   nextResetAt          DateTime?
 
   // 防浪费预警配置

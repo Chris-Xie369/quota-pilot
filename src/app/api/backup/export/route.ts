@@ -32,7 +32,7 @@ export async function GET() {
     ]);
 
     const payload = {
-      schemaVersion: 1 as const,
+      schemaVersion: 2 as const,
       exportedAt: now.toISOString(),
       settings: {
         defaultResetAlertDays: mapSettingToDto(setting).defaultResetAlertDays,

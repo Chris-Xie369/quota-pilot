@@ -71,6 +71,7 @@ describe("reset-engine pure calculations", () => {
 
     expect(patch).toEqual({
       status: "full",
+      percentage: 100,
       nextResetAt: null,
       lastUpdatedBy: "auto_reset",
     });
@@ -164,6 +165,7 @@ describe("reset-engine pure calculations", () => {
 
     expect(patch).toEqual({
       remainingValue: 100,
+      percentage: 100,
       nextResetAt: null,
       alertDismissedCycle: null,
       lastUpdatedBy: "auto_reset",

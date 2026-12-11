@@ -9,7 +9,12 @@ export const config = {
 
 function isPublicPath(pathname: string): boolean {
   if (pathname === "/api/health") return true;
-  if (pathname === "/api/v1/quota/sync") return true;
+  if (
+    pathname === "/api/v1/quota/sync" ||
+    pathname.startsWith("/api/v1/quota/sync/")
+  ) {
+    return true;
+  }
   if (pathname.startsWith("/api/auth/")) return true;
   if (pathname === "/manifest.webmanifest") return true;
   if (pathname === "/sw.js") return true;

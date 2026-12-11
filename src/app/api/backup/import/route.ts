@@ -51,6 +51,7 @@ export async function POST(request: Request) {
         await tx.account.create({
           data: {
             ...(acc.id ? { id: acc.id } : {}),
+            accountKey: acc.accountKey ?? null,
             name: acc.name,
             emailHint: acc.emailHint ?? null,
             chromeProfile: acc.chromeProfile ?? null,
@@ -61,6 +62,9 @@ export async function POST(request: Request) {
             monthlyCost: acc.monthlyCost ?? null,
             currency: acc.currency ?? "USD",
             billingAlertDismissedCycle: acc.billingAlertDismissedCycle ?? null,
+            lastSyncedAt: acc.lastSyncedAt ? new Date(acc.lastSyncedAt) : null,
+            syncStatus: acc.syncStatus ?? "manual",
+            lastSyncError: acc.lastSyncError ?? null,
             sortOrder: acc.sortOrder,
             pools: {
               create: acc.pools.map((pool) => ({
@@ -72,6 +76,7 @@ export async function POST(request: Request) {
                 poolKey: pool.poolKey,
                 mode: pool.mode,
                 status: pool.status ?? null,
+                percentage: pool.percentage ?? null,
                 remainingValue: pool.remainingValue ?? null,
                 totalValue: pool.totalValue ?? null,
                 unit: pool.unit ?? null,
@@ -81,6 +86,8 @@ export async function POST(request: Request) {
                 cooldownHours: pool.cooldownHours ?? null,
                 dailyResetTime: pool.dailyResetTime ?? null,
                 resetDayOfMonth: pool.resetDayOfMonth ?? null,
+                windowHours: pool.windowHours ?? null,
+                windowLabel: pool.windowLabel ?? null,
                 nextResetAt: pool.nextResetAt ? new Date(pool.nextResetAt) : null,
                 alertDaysBeforeReset: pool.alertDaysBeforeReset,
                 alertDismissedCycle: pool.alertDismissedCycle ?? null,
