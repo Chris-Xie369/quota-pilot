@@ -54,6 +54,9 @@ export function detectSourceFromUrl(rawUrl) {
   if (host === "flow.google.com" || (host === "labs.google" && path.startsWith("/fx"))) {
     return "google_flow";
   }
+  if (host === "one.google.com" && path.startsWith("/ai/credits")) {
+    return "google_ai_credits";
+  }
   if (host === "one.google.com") return "google_one";
   if (host === "gemini.google.com") return "gemini_web";
   if (host === "console.cloud.google.com" && path.includes("/billing")) {
@@ -212,33 +215,7 @@ export function parseMoney(text) {
  */
 export function parseDateAndDay(text, now = new Date()) {
   if (typeof text !== "string" || !text.trim()) {
-    // 8. Standalone clock time: 23:23 or 11:23 PM (assign today if upcoming, else tomorrow)
-  const clockMatch = text.match(/\b(\d{1,2}):(\d{2})(?:\s*(AM|PM))?\b/i);
-  if (clockMatch) {
-    let hour = Number(clockMatch[1]);
-    const minute = Number(clockMatch[2]);
-    const ampm = clockMatch[3]?.toUpperCase();
-    if (ampm === "PM" && hour < 12) hour += 12;
-    if (ampm === "AM" && hour === 12) hour = 0;
-    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
-      const ref = new Date(baseMs);
-      let candidate = new Date(
-        ref.getFullYear(),
-        ref.getMonth(),
-        ref.getDate(),
-        hour,
-        minute,
-        0,
-        0,
-      );
-      if (candidate.getTime() <= ref.getTime()) {
-        candidate = new Date(candidate.getTime() + 24 * 3_600_000);
-      }
-      return { iso: candidate.toISOString(), dayOfMonth: candidate.getDate() };
-    }
-  }
-
-  return { iso: null, dayOfMonth: null };
+    return { iso: null, dayOfMonth: null };
   }
 
   const baseMs = now instanceof Date && !Number.isNaN(now.getTime())

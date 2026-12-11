@@ -1,4 +1,5 @@
 export type CollectorSource =
+  | "google_ai_credits"
   | "google_flow"
   | "google_one"
   | "gemini_web"
@@ -47,6 +48,7 @@ export interface ParsedSourceResult {
     monthlyCost?: number;
     currency?: "USD" | "CNY";
     billingDay?: number;
+    billingProvider?: string;
   };
   pools: ParsedPoolPayload[];
   summary: string;
@@ -77,6 +79,10 @@ export function extractDetectedEmail(
   snapshot: PageSnapshot,
   source: CollectorSource | "google_auth" | null,
 ): string | null;
+export function parseGoogleAiCreditsSnapshot(
+  snapshot: PageSnapshot,
+  now?: Date,
+): Omit<ParsedSourceResult, "blocked">;
 export function parseGoogleFlowSnapshot(
   snapshot: PageSnapshot,
   now?: Date,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { syncQuotaBatchSchema } from "@/lib/validators";
+import { parseDateAndDay } from "../../../../extension/parsers/common.js";
 import {
   buildBatchSyncPayload,
   detectAuthOrCaptcha,
@@ -143,6 +144,7 @@ describe("Google One parser (Priority 1)", () => {
     expect(res.account).toEqual({
       planTier: "AI Ultra",
       billingDay: 18,
+      billingProvider: "Apple App Store",
     });
     expect(res.account.monthlyCost).toBeUndefined();
     expect(res.warnings.length).toBeGreaterThan(0);
@@ -176,7 +178,10 @@ describe("Google One parser (Priority 1)", () => {
       NOW,
     );
     expect(res.matched).toBe(true);
-    expect(res.account).toEqual({ planTier: "AI Pro" });
+    expect(res.account).toEqual({
+      planTier: "AI Pro",
+      billingProvider: "Partner",
+    });
     expect(res.warnings.length).toBeGreaterThan(0);
   });
 });
@@ -329,5 +334,102 @@ describe("buildBatchSyncPayload integration with syncQuotaBatchSchema", () => {
       expect(validation.data.pools).toHaveLength(1);
       expect(validation.data.pools[0].percentage).toBe(85);
     }
+  });
+});
+
+describe("Desktop Radar HUD parser additions & bug fixes", () => {
+  it("parseDateAndDay handles empty and null input without throwing", () => {
+    expect(parseDateAndDay("")).toEqual({ iso: null, dayOfMonth: null });
+    expect(parseDateAndDay(null as unknown as string)).toEqual({
+      iso: null,
+      dayOfMonth: null,
+    });
+  });
+
+  it("routes one.google.com/ai/credits to google_ai_credits while keeping settings on google_one", () => {
+    expect(detectSourceFromUrl("https://one.google.com/ai/credits")).toBe(
+      "google_ai_credits",
+    );
+    expect(detectSourceFromUrl("https://one.google.com/settings?expand=upgrade")).toBe(
+      "google_one",
+    );
+  });
+
+  it("parses google_ai_credits including 1,000 Available credits and explicit zero values", () => {
+    const thousand = parsePageSnapshot(
+      {
+        url: "https://one.google.com/ai/credits",
+        accountHints: ["alpha@gmail.com"],
+        bodyText: "AI Credits\n1,000 Available credits\nRefreshes on Jan 11, 2027",
+      },
+      NOW,
+    );
+    expect(thousand.source).toBe("google_ai_credits");
+    expect(thousand.matched).toBe(true);
+    expect(thousand.pools[0]).toMatchObject({
+      poolKey: "ai_credits",
+      category: "credits",
+      layer: "core",
+      name: "AI Credits",
+      mode: "numeric",
+      remainingValue: 1000,
+      unit: "Credits",
+      resetType: "monthly_day",
+      resetDayOfMonth: 11,
+    });
+
+    const zeroEn = parsePageSnapshot(
+      {
+        url: "https://one.google.com/ai/credits",
+        bodyText: "0 AI credits",
+      },
+      NOW,
+    );
+    expect(zeroEn.matched).toBe(true);
+    expect(zeroEn.pools[0]).toMatchObject({
+      poolKey: "ai_credits",
+      remainingValue: 0,
+    });
+
+    const zeroZh = parsePageSnapshot(
+      {
+        url: "https://one.google.com/ai/credits",
+        bodyText: "剩余积分 0",
+      },
+      NOW,
+    );
+    expect(zeroZh.matched).toBe(true);
+    expect(zeroZh.pools[0]).toMatchObject({
+      poolKey: "ai_credits",
+      remainingValue: 0,
+    });
+  });
+
+  it("extracts billingProvider from Google One carrier and Apple billing pages", () => {
+    const jio = parseGoogleOneSnapshot(
+      {
+        url: "https://one.google.com/settings?expand=upgrade",
+        bodyText: "当前状态\nGoogle AI Pro\n由 Jio 提供",
+      },
+      NOW,
+    );
+    expect(jio.matched).toBe(true);
+    expect(jio.account).toMatchObject({
+      planTier: "AI Pro",
+      billingProvider: "Jio",
+    });
+
+    const apple = parseGoogleOneSnapshot(
+      {
+        url: "https://one.google.com/settings?expand=upgrade",
+        bodyText: "Your plan\nGoogle AI Pro\nManaged through Apple",
+      },
+      NOW,
+    );
+    expect(apple.matched).toBe(true);
+    expect(apple.account).toMatchObject({
+      planTier: "AI Pro",
+      billingProvider: "Apple App Store",
+    });
   });
 });

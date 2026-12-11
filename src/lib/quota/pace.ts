@@ -176,6 +176,7 @@ export const POOL_DISPLAY_PRIORITY: readonly string[] = [
   "ag_gemini_weekly",
   "ag_claude",
   "ag_claude_weekly",
+  "ai_credits",
   "flow_credits",
   "cloud_credit",
 ];

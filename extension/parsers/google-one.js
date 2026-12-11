@@ -89,6 +89,32 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
     warnings.push("检测到合作方/应用商店代扣套餐（未展示月费，保持已有手动设置）");
   }
 
+  // 2b. Third-party billing provider extraction
+  let billingProvider = null;
+  if (
+    /managed\s+(?:through|by)\s+apple|billed\s+through\s+(?:apple|app\s+store)|由\s*(?:Apple(?:\s+App\s+Store)?|App\s*Store)\s*(?:管理|扣费|代扣|提供)/i.test(
+      combined,
+    )
+  ) {
+    billingProvider = "Apple App Store";
+  } else if (
+    /managed\s+(?:through|by)\s+google\s+play|billed\s+through\s+google\s+play|由\s*Google\s*Play\s*(?:管理|扣费|代扣|提供)/i.test(
+      combined,
+    )
+  ) {
+    billingProvider = "Google Play";
+  } else {
+    const zhProvidedMatch = combined.match(/由\s*([^\s提供]{1,24})\s*提供/);
+    const enProvidedMatch = combined.match(/provided\s+by\s+([^\s.,;\n\r]+)/i);
+    if (zhProvidedMatch && zhProvidedMatch[1]) {
+      billingProvider = zhProvidedMatch[1].trim();
+    } else if (enProvidedMatch && enProvidedMatch[1]) {
+      billingProvider = enProvidedMatch[1].trim();
+    } else if (billingManagedThirdParty) {
+      billingProvider = "运营商代付";
+    }
+  }
+
   // 3. Next billing / renewal day
   let billingDay = null;
   const billingSnippetMatch = combined.match(
@@ -106,6 +132,7 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
   if (monthlyCost !== null) account.monthlyCost = monthlyCost;
   if (currency) account.currency = currency;
   if (billingDay !== null) account.billingDay = billingDay;
+  if (billingProvider) account.billingProvider = billingProvider;
 
   const matched = Object.keys(account).length > 0;
   if (!matched) {
@@ -116,6 +143,8 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
   if (planTier) parts.push(planTier);
   if (monthlyCost !== null && currency) {
     parts.push(`${currency === "CNY" ? "¥" : "$"}${monthlyCost}/月`);
+  } else if (billingProvider) {
+    parts.push(billingProvider);
   }
   if (billingDay !== null) parts.push(`每月${billingDay}日`);
 

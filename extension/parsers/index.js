@@ -6,6 +6,7 @@ import {
 } from "./common.js";
 import { parseCloudBillingSnapshot } from "./cloud-billing.js";
 import { parseGeminiWebSnapshot } from "./gemini-web.js";
+import { parseGoogleAiCreditsSnapshot } from "./google-ai-credits.js";
 import { parseGoogleFlowSnapshot } from "./google-flow.js";
 import { parseGoogleOneSnapshot } from "./google-one.js";
 
@@ -16,17 +17,25 @@ export {
   normalizeAccountKey,
   parseCloudBillingSnapshot,
   parseGeminiWebSnapshot,
+  parseGoogleAiCreditsSnapshot,
   parseGoogleFlowSnapshot,
   parseGoogleOneSnapshot,
 };
 
 export const SOURCE_META = {
+  google_ai_credits: {
+    key: "google_ai_credits",
+    label: "Google AI Credits",
+    url: "https://one.google.com/ai/credits",
+    priority: 1,
+    defaultEnabled: true,
+  },
   google_flow: {
     key: "google_flow",
     label: "Google Flow",
     url: "https://flow.google.com/",
-    priority: 1,
-    defaultEnabled: true,
+    priority: 2,
+    defaultEnabled: false,
   },
   google_one: {
     key: "google_one",
@@ -74,6 +83,8 @@ export function parsePageSnapshot(snapshot, now = new Date()) {
   }
 
   switch (source) {
+    case "google_ai_credits":
+      return { blocked: false, ...parseGoogleAiCreditsSnapshot(snapshot, now) };
     case "google_flow":
       return { blocked: false, ...parseGoogleFlowSnapshot(snapshot, now) };
     case "google_one":
@@ -91,7 +102,7 @@ export function parsePageSnapshot(snapshot, now = new Date()) {
         account: {},
         pools: [],
         summary: "当前页面不在支持的 Google 数据源范围内",
-        warnings: ["当前 URL 不属于 Flow / Google One / Gemini / Cloud Billing"],
+        warnings: ["当前 URL 不属于 AI Credits / Flow / Google One / Gemini / Cloud Billing"],
       };
   }
 }
@@ -132,6 +143,9 @@ export function buildBatchSyncPayload({
       if (res.account.currency) mergedAccount.currency = res.account.currency;
       if (res.account.billingDay !== undefined) {
         mergedAccount.billingDay = res.account.billingDay;
+      }
+      if (res.account.billingProvider) {
+        mergedAccount.billingProvider = res.account.billingProvider;
       }
     }
 
