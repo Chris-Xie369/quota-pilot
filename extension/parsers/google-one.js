@@ -11,18 +11,38 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
   const detectedEmail = extractDetectedEmail(snapshot, "google_one");
   const warnings = [];
 
-  // 1. Plan tier detection (ordered highest specificity first)
+  // 1. Plan tier detection: prefer explicit "Current plan / 当前状态" section so upsell text cannot override
+  const currentSectionMatch = combined.match(
+    /(?:当前状态|当前方案|Current\s+plan|Your\s+plan)[\s\S]{0,180}/i,
+  );
+  const tierScope = currentSectionMatch ? currentSectionMatch[0] : combined;
+
   let planTier = null;
-  if (/\bGoogle\s+AI\s+Ultra\b|\bAI\s+Ultra\b/i.test(combined)) {
+  if (/\bGoogle\s+AI\s+Ultra\b|\bAI\s+Ultra\b/i.test(tierScope)) {
     planTier = "AI Ultra";
   } else if (
     /\bGoogle\s+AI\s+Pro\b|\bGoogle\s+One\s+AI\s+Premium\b|\bAI\s+Pro\b|\bAI\s+Premium\b/i.test(
-      combined,
+      tierScope,
     )
   ) {
     planTier = "AI Pro";
-  } else if (/\bGoogle\s+AI\s+Plus\b|\bAI\s+Plus\b/i.test(combined)) {
+  } else if (/\bGoogle\s+AI\s+Plus\b|\bAI\s+Plus\b/i.test(tierScope)) {
     planTier = "AI Plus";
+  }
+
+  // Fallback to full text only if current-plan section didn't match
+  if (!planTier && tierScope !== combined) {
+    if (/\bGoogle\s+AI\s+Ultra\b|\bAI\s+Ultra\b/i.test(combined)) {
+      planTier = "AI Ultra";
+    } else if (
+      /\bGoogle\s+AI\s+Pro\b|\bGoogle\s+One\s+AI\s+Premium\b|\bAI\s+Pro\b|\bAI\s+Premium\b/i.test(
+        combined,
+      )
+    ) {
+      planTier = "AI Pro";
+    } else if (/\bGoogle\s+AI\s+Plus\b|\bAI\s+Plus\b/i.test(combined)) {
+      planTier = "AI Plus";
+    }
   }
 
   // 2. Price & currency detection (look near billing period words, never treat credits as money)
@@ -30,7 +50,7 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
   let currency = null;
 
   const billingManagedThirdParty =
-    /managed\s+through\s+(?:apple|google\s+play)|billed\s+through\s+(?:apple|app\s+store|google\s+play)|由\s*(?:Apple(?:\s+App\s+Store)?|App\s*Store|Google\s*Play)\s*(?:管理|扣费|代扣)/i.test(
+    /managed\s+(?:through|by)\s+(?:apple|google\s+play)|billed\s+through\s+(?:apple|app\s+store|google\s+play)|provided\s+by\s+\S+|由\s*(?:Apple(?:\s+App\s+Store)?|App\s*Store|Google\s*Play)\s*(?:管理|扣费|代扣)|由[^\n\r]{1,20}提供/i.test(
       combined,
     );
 
@@ -66,7 +86,7 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
   }
 
   if (monthlyCost === null && billingManagedThirdParty) {
-    warnings.push("检测到第三方应用商店代扣（Apple / Google Play），未覆盖现有月费设置");
+    warnings.push("检测到合作方/应用商店代扣套餐（未展示月费，保持已有手动设置）");
   }
 
   // 3. Next billing / renewal day

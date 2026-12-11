@@ -67,14 +67,21 @@ export function parseGoogleFlowSnapshot(snapshot, now = new Date()) {
   }
 
   if (remainingValue === null) {
-    warnings.push("未在当前 Google Flow 页面中检测到明确的剩余 Credits 数字");
+    const isOnboarding =
+      /体验并参与塑造\s*AI\s*创意工具|Experience\s+and\s+help\s+shape\s+AI\s+creative\s+tools/i.test(
+        body,
+      );
+    const msg = isOnboarding
+      ? "Google Flow 停留在首次引导页，请打开 flow.google.com 点一次「下一步」进入工作台后再刷新"
+      : "未在当前 Google Flow 页面中检测到明确的剩余 Credits 数字";
+    warnings.push(msg);
     return {
       source: "google_flow",
       matched: false,
       detectedEmail,
       account: {},
       pools: [],
-      summary: "未识别到 Flow Credits 余额",
+      summary: isOnboarding ? "Flow 需完成首次引导" : "未识别到 Flow Credits 余额",
       warnings,
     };
   }

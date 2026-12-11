@@ -265,6 +265,14 @@ export function CompactPoolRow({
               {windowBadge}
             </span>
           ) : null}
+          {pool.lastUpdatedBy === "api" ? (
+            <span
+              title="来自本机自动采集或同步接口的真实数据"
+              className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.2 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+            >
+              实时
+            </span>
+          ) : null}
           {highlightBadge === "expiring" ? (
             <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
               <Flame className="h-2.5 w-2.5" />

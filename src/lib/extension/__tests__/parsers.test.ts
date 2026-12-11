@@ -15,8 +15,10 @@ const NOW = new Date("2026-12-11T12:00:00.000Z");
 
 describe("extension URL & auth detection", () => {
   it("detects supported Google sources and auth URLs", () => {
+    expect(detectSourceFromUrl("https://flow.google.com/")).toBe("google_flow");
     expect(detectSourceFromUrl("https://labs.google/fx/tools/flow")).toBe("google_flow");
     expect(detectSourceFromUrl("https://one.google.com/settings?hl=zh-CN")).toBe("google_one");
+    expect(detectSourceFromUrl("https://gemini.google.com/usage")).toBe("gemini_web");
     expect(detectSourceFromUrl("https://gemini.google.com/app")).toBe("gemini_web");
     expect(
       detectSourceFromUrl("https://console.cloud.google.com/billing/0123-4567/credits"),
@@ -89,6 +91,19 @@ describe("Google Flow parser (Priority 1)", () => {
     });
     expect(res.pools[0].totalValue).toBeUndefined();
   });
+
+  it("warns clearly when flow.google.com sits on the first-time onboarding gate", () => {
+    const res = parseGoogleFlowSnapshot(
+      {
+        url: "https://flow.google.com/",
+        bodyText: "Google Flow\n体验并参与塑造 AI 创意工具\n选择接收营销邮件\n下一步",
+      },
+      NOW,
+    );
+    expect(res.matched).toBe(false);
+    expect(res.pools).toEqual([]);
+    expect(res.warnings[0]).toContain("首次引导页");
+  });
 });
 
 describe("Google One parser (Priority 1)", () => {
@@ -150,6 +165,20 @@ describe("Google One parser (Priority 1)", () => {
       billingDay: 8,
     });
   });
+
+  it("extracts active Google AI Pro plan from carrier-managed settings page", () => {
+    const res = parseGoogleOneSnapshot(
+      {
+        url: "https://one.google.com/settings?expand=upgrade",
+        accountHints: ["work@gmail.com"],
+        bodyText: "管理您的 Google One 会员资格\n当前状态\nGoogle AI Pro\n由Partner提供",
+      },
+      NOW,
+    );
+    expect(res.matched).toBe(true);
+    expect(res.account).toEqual({ planTier: "AI Pro" });
+    expect(res.warnings.length).toBeGreaterThan(0);
+  });
 });
 
 describe("Gemini Web parser (Priority 2)", () => {
@@ -195,6 +224,44 @@ describe("Gemini Web parser (Priority 2)", () => {
     expect(clean.pools).toEqual([]);
     expect(clean.detectedEmail).toBeNull();
     expect(res.detectedEmail).toBeNull();
+  });
+
+  it("parses real gemini.google.com/usage percentages and reset timestamps", () => {
+    const res = parseGeminiWebSnapshot(
+      {
+        url: "https://gemini.google.com/usage",
+        accountHints: ["work@gmail.com"],
+        bodyText: [
+          "用量限额",
+          "PRO",
+          "当前用量",
+          "已使用 0%",
+          "重置时间：23:23",
+          "每周限额",
+          "重置时间：12月11日22:23",
+          "已使用 9%",
+          "使用 AI Ultra，用量限额是原来的 5 倍",
+          "US$99.99/月",
+        ].join("\n"),
+      },
+      NOW,
+    );
+
+    expect(res.matched).toBe(true);
+    expect(res.account.planTier).toBe("AI Pro");
+    expect(res.pools).toHaveLength(2);
+    expect(res.pools[0]).toMatchObject({
+      poolKey: "gemini_web",
+      name: "Gemini 当前用量",
+      percentage: 100,
+    });
+    expect(typeof res.pools[0].nextResetAt).toBe("string");
+    expect(res.pools[1]).toMatchObject({
+      poolKey: "gemini_weekly",
+      name: "Gemini 每周限额",
+      percentage: 91,
+    });
+    expect(typeof res.pools[1].nextResetAt).toBe("string");
   });
 });
 

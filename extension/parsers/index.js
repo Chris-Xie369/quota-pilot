@@ -24,22 +24,22 @@ export const SOURCE_META = {
   google_flow: {
     key: "google_flow",
     label: "Google Flow",
-    url: "https://labs.google/fx/tools/flow",
+    url: "https://flow.google.com/",
     priority: 1,
     defaultEnabled: true,
   },
   google_one: {
     key: "google_one",
     label: "Google One",
-    url: "https://one.google.com/settings",
+    url: "https://one.google.com/settings?expand=upgrade",
     priority: 1,
     defaultEnabled: true,
   },
   gemini_web: {
     key: "gemini_web",
-    label: "Gemini 网页端",
-    url: "https://gemini.google.com/app",
-    priority: 2,
+    label: "Gemini 用量",
+    url: "https://gemini.google.com/usage",
+    priority: 1,
     defaultEnabled: true,
   },
   cloud_billing: {

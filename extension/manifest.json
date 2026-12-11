@@ -11,6 +11,7 @@
   ],
   "host_permissions": [
     "https://one.google.com/*",
+    "https://flow.google.com/*",
     "https://labs.google/*",
     "https://gemini.google.com/*",
     "https://console.cloud.google.com/*",
@@ -45,6 +46,7 @@
     {
       "matches": [
         "https://one.google.com/*",
+        "https://flow.google.com/*",
         "https://labs.google/fx/*",
         "https://gemini.google.com/*",
         "https://console.cloud.google.com/billing*"

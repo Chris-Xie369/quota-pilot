@@ -51,7 +51,9 @@ export function detectSourceFromUrl(rawUrl) {
   const path = parsed.pathname.toLowerCase();
 
   if (host === "accounts.google.com") return "google_auth";
-  if (host === "labs.google" && path.startsWith("/fx")) return "google_flow";
+  if (host === "flow.google.com" || (host === "labs.google" && path.startsWith("/fx"))) {
+    return "google_flow";
+  }
   if (host === "one.google.com") return "google_one";
   if (host === "gemini.google.com") return "gemini_web";
   if (host === "console.cloud.google.com" && path.includes("/billing")) {
@@ -210,7 +212,33 @@ export function parseMoney(text) {
  */
 export function parseDateAndDay(text, now = new Date()) {
   if (typeof text !== "string" || !text.trim()) {
-    return { iso: null, dayOfMonth: null };
+    // 8. Standalone clock time: 23:23 or 11:23 PM (assign today if upcoming, else tomorrow)
+  const clockMatch = text.match(/\b(\d{1,2}):(\d{2})(?:\s*(AM|PM))?\b/i);
+  if (clockMatch) {
+    let hour = Number(clockMatch[1]);
+    const minute = Number(clockMatch[2]);
+    const ampm = clockMatch[3]?.toUpperCase();
+    if (ampm === "PM" && hour < 12) hour += 12;
+    if (ampm === "AM" && hour === 12) hour = 0;
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      const ref = new Date(baseMs);
+      let candidate = new Date(
+        ref.getFullYear(),
+        ref.getMonth(),
+        ref.getDate(),
+        hour,
+        minute,
+        0,
+        0,
+      );
+      if (candidate.getTime() <= ref.getTime()) {
+        candidate = new Date(candidate.getTime() + 24 * 3_600_000);
+      }
+      return { iso: candidate.toISOString(), dayOfMonth: candidate.getDate() };
+    }
+  }
+
+  return { iso: null, dayOfMonth: null };
   }
 
   const baseMs = now instanceof Date && !Number.isNaN(now.getTime())
@@ -243,6 +271,27 @@ export function parseDateAndDay(text, now = new Date()) {
     if (totalMs > 0) {
       const target = new Date(baseMs + totalMs);
       return { iso: target.toISOString(), dayOfMonth: target.getDate() };
+    }
+  }
+
+  // 2a. Chinese month + day + HH:mm time: 12月11日22:23 or 12月11日 22:23
+  const zhMonthDayTime = text.match(
+    /(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]\s*(\d{1,2}):(\d{2})/,
+  );
+  if (zhMonthDayTime) {
+    const month = Number(zhMonthDayTime[1]) - 1;
+    const day = Number(zhMonthDayTime[2]);
+    const hour = Number(zhMonthDayTime[3]);
+    const minute = Number(zhMonthDayTime[4]);
+    if (month >= 0 && month <= 11 && day >= 1 && day <= 31 && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      const ref = new Date(baseMs);
+      let year = ref.getFullYear();
+      let candidate = new Date(year, month, day, hour, minute, 0, 0);
+      if (candidate.getTime() < ref.getTime() - 7 * 24 * 3_600_000) {
+        year += 1;
+        candidate = new Date(year, month, day, hour, minute, 0, 0);
+      }
+      return { iso: candidate.toISOString(), dayOfMonth: day };
     }
   }
 
@@ -335,6 +384,32 @@ export function parseDateAndDay(text, now = new Date()) {
       if (!Number.isNaN(candidate.getTime())) {
         return { iso: candidate.toISOString(), dayOfMonth: day };
       }
+    }
+  }
+
+  // 8. Standalone clock time: 23:23 or 11:23 PM (assign today if upcoming, else tomorrow)
+  const clockMatch = text.match(/\b(\d{1,2}):(\d{2})(?:\s*(AM|PM))?\b/i);
+  if (clockMatch) {
+    let hour = Number(clockMatch[1]);
+    const minute = Number(clockMatch[2]);
+    const ampm = clockMatch[3]?.toUpperCase();
+    if (ampm === "PM" && hour < 12) hour += 12;
+    if (ampm === "AM" && hour === 12) hour = 0;
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      const ref = new Date(baseMs);
+      let candidate = new Date(
+        ref.getFullYear(),
+        ref.getMonth(),
+        ref.getDate(),
+        hour,
+        minute,
+        0,
+        0,
+      );
+      if (candidate.getTime() <= ref.getTime()) {
+        candidate = new Date(candidate.getTime() + 24 * 3_600_000);
+      }
+      return { iso: candidate.toISOString(), dayOfMonth: candidate.getDate() };
     }
   }
 

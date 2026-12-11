@@ -484,19 +484,19 @@ async function collectAccountFromContext(params: {
     targets.push({
       key: "google_one",
       label: "Google One 订阅",
-      url: "https://one.google.com/settings",
+      url: "https://one.google.com/settings?expand=upgrade",
     });
   }
   targets.push(
     {
-      key: "google_flow",
-      label: "Google Flow Credits",
-      url: "https://labs.google/fx/tools/flow",
+      key: "gemini_web",
+      label: "Gemini 实时用量",
+      url: "https://gemini.google.com/usage",
     },
     {
-      key: "gemini_web",
-      label: "Gemini 网页端",
-      url: "https://gemini.google.com/app",
+      key: "google_flow",
+      label: "Google Flow Credits",
+      url: "https://flow.google.com/",
     },
   );
   if (params.includeCloudBilling) {
@@ -520,7 +520,7 @@ async function collectAccountFromContext(params: {
     }
 
     state.message = `正在读取 ${target.label}...`;
-    const captured = await visitAndCapture(page, target.url, 2800);
+    const captured = await visitAndCapture(page, target.url, 3500);
     if (!captured) continue;
 
     diagnostics.push(captured.diagnostic);
@@ -558,6 +558,22 @@ function summarizeCollectedResults(parsedResults: ParsedSourceResult[]): string 
     }
   }
   return parts.length > 0 ? parts.join(" · ") : "已同步账号状态";
+}
+
+function hasExtractedRealFields(parsedBatch: {
+  pools: unknown[];
+  account?: {
+    planTier?: unknown;
+    monthlyCost?: unknown;
+    billingDay?: unknown;
+  };
+}): boolean {
+  return (
+    parsedBatch.pools.length > 0 ||
+    Boolean(parsedBatch.account?.planTier) ||
+    parsedBatch.account?.monthlyCost !== undefined ||
+    parsedBatch.account?.billingDay !== undefined
+  );
 }
 
 export async function cancelCollectorJob(): Promise<CollectorJobPublicState> {
@@ -641,7 +657,7 @@ export function startInteractiveConnectJob(params?: {
         chromePath,
         profileDir: tempProfileDir,
         headless: false,
-        initialUrl: "https://one.google.com/settings",
+        initialUrl: "https://one.google.com/settings?expand=upgrade",
       });
 
       const collected = await collectAccountFromContext({
@@ -702,6 +718,16 @@ export function startInteractiveConnectJob(params?: {
       });
 
       const parsedBatch = syncQuotaBatchSchema.parse(rawPayload);
+      if (!hasExtractedRealFields(parsedBatch)) {
+        if (!reloginId && fs.existsSync(tempProfileDir)) {
+          fs.rmSync(tempProfileDir, { recursive: true, force: true });
+        }
+        state.phase = "error";
+        state.message = "未能从页面提取到真实额度字段，请点右上角「⋯ → 采集设置与诊断」查看详情";
+        state.lastResult = { ok: false, error: state.message };
+        return;
+      }
+
       const saved = await applyBatchSyncToDatabase(parsedBatch, {
         accountIdHint: reloginId,
       });
@@ -815,6 +841,19 @@ async function refreshAccountInternal(
     });
 
     const parsedBatch = syncQuotaBatchSchema.parse(rawPayload);
+    if (!hasExtractedRealFields(parsedBatch)) {
+      const msg = "未从页面提取到真实额度数据，请点右上角「⋯ → 采集设置与诊断」查看原因";
+      await prisma.account.update({
+        where: { id: accountId },
+        data: { syncStatus: "error", lastSyncError: msg },
+      });
+      return {
+        ok: false,
+        error: msg,
+        diagnostics: collected.diagnostics,
+      };
+    }
+
     await applyBatchSyncToDatabase(parsedBatch, { accountIdHint: account.id });
 
     return {
