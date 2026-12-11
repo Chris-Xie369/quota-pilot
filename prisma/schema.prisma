@@ -3,15 +3,13 @@ generator client {
 }
 
 // ============================================================
-// 默认：本地 SQLite 零配置运行（DATABASE_URL="file:./dev.db"）
-// 切 Supabase PostgreSQL 时，仅需改为：
-//   provider  = "postgresql"
-//   url       = env("DATABASE_URL") // Transaction Pooler URL
-//   directUrl = env("DIRECT_URL")   // Direct / Session URL
+// 当前：Supabase PostgreSQL（生产跨设备同步）
+// 如需回退本地 SQLite，可改为 provider = "sqlite" 并移除 directUrl
 // ============================================================
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model Account {

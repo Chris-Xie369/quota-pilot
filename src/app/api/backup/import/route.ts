@@ -91,7 +91,7 @@ export async function POST(request: Request) {
           },
         });
       }
-    });
+    }, { timeout: 30_000, maxWait: 10_000 });
 
     const dashboard = await loadDashboardData();
     return NextResponse.json({

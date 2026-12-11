@@ -4,11 +4,15 @@ import { prisma } from "@/lib/prisma";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const dbType = process.env.DATABASE_URL?.startsWith("postgres")
+    ? "postgresql"
+    : "sqlite";
+
   try {
     await prisma.$queryRaw`SELECT 1`;
     return NextResponse.json({
       ok: true,
-      db: "sqlite",
+      db: dbType,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
@@ -16,7 +20,7 @@ export async function GET() {
     return NextResponse.json(
       {
         ok: false,
-        db: "sqlite",
+        db: dbType,
         error: "Database connection failed",
         timestamp: new Date().toISOString(),
       },
