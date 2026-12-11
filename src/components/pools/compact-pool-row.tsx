@@ -248,7 +248,7 @@ export function CompactPoolRow({
             : "hover:bg-[var(--muted)]/70",
         )}
       >
-        {/* Left: Sync Status Dot + Name + Window Pill + Optional Highlight */}
+        {/* Left: Color Dot (Benefit View) + Name + Window Pill + Optional Highlight */}
         <div className="flex min-w-0 w-[156px] sm:w-[184px] shrink-0 items-center gap-1.5">
           {accountInfo ? (
             <span
@@ -257,20 +257,6 @@ export function CompactPoolRow({
               aria-hidden="true"
             />
           ) : null}
-          <span
-            className={cn(
-              "h-1.5 w-1.5 shrink-0 rounded-full",
-              pool.lastUpdatedBy === "api"
-                ? "bg-emerald-500"
-                : "border border-zinc-400/70 dark:border-zinc-500/70",
-            )}
-            title={
-              pool.lastUpdatedBy === "api"
-                ? "真实实时采集数据"
-                : "手动或预设估算值（尚未自动采集）"
-            }
-            aria-hidden="true"
-          />
           <span className="truncate text-xs font-medium text-[var(--foreground)]">
             {displayLabel}
           </span>
@@ -293,7 +279,12 @@ export function CompactPoolRow({
         </div>
 
         {/* Center: Slim Progress Bar + Overburn Band + Pace Tick */}
-        <div className="relative h-1.5 flex-1 min-w-[60px] overflow-visible rounded-full bg-slate-200 dark:bg-slate-800">
+        <div
+          className={cn(
+            "relative h-1.5 flex-1 min-w-[60px] overflow-visible rounded-full bg-slate-200 dark:bg-slate-800",
+            pool.lastUpdatedBy !== "api" && "opacity-65",
+          )}
+        >
           <div
             className={cn("h-full rounded-full transition-all duration-300", fillColor)}
             style={{ width: `${pace.remainingPct}%` }}
@@ -317,15 +308,24 @@ export function CompactPoolRow({
           ) : null}
         </div>
 
-        {/* Right: Remaining % or Balance + Compact Countdown */}
+        {/* Right: Remaining % or Balance + Compact Countdown + Manual indicator */}
         <div className="flex shrink-0 items-center justify-end gap-2 text-xs tabular-nums">
-          <span className={cn("font-semibold", valueColor)}>
+          <span
+            className={cn(
+              "font-semibold",
+              pool.lastUpdatedBy !== "api" ? "text-[var(--muted-foreground)]" : valueColor,
+            )}
+          >
             {pool.mode === "numeric"
               ? formatCompactBalance(pool)
               : `${pace.remainingPct}%`}
           </span>
-          <span className="w-[46px] text-right text-[11px] text-[var(--muted-foreground)]">
-            {compactCountdown ? `↻${compactCountdown}` : "—"}
+          <span className="w-[54px] text-right text-[11px] text-[var(--muted-foreground)]">
+            {pool.lastUpdatedBy !== "api"
+              ? "手动预设"
+              : compactCountdown
+                ? `↻${compactCountdown}`
+                : "—"}
           </span>
         </div>
       </button>

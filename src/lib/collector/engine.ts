@@ -964,6 +964,7 @@ export function startRefreshJob(params?: {
       let okCount = 0;
       let failCount = 0;
       const allDiagnostics: CollectorDiagnosticItem[] = [];
+      const accountSummaries: string[] = [];
 
       for (const acc of boundAccounts) {
         if (state.cancelled) break;
@@ -971,8 +972,14 @@ export function startRefreshJob(params?: {
         state.message = `正在静默同步「${acc.name}」...`;
         const res = await refreshAccountInternal(acc.id, chromePath);
         allDiagnostics.push(...res.diagnostics);
-        if (res.ok) okCount += 1;
-        else failCount += 1;
+        if (res.ok) {
+          okCount += 1;
+          if (res.summary) {
+            accountSummaries.push(`${acc.name}: ${res.summary}`);
+          }
+        } else {
+          failCount += 1;
+        }
       }
 
       state.lastDiagnostics = allDiagnostics.slice(-12);
@@ -987,10 +994,14 @@ export function startRefreshJob(params?: {
         state.lastResult = { ok: false, error: state.message };
       } else {
         state.phase = "done";
+        const detailText =
+          accountSummaries.length > 0 ? accountSummaries.join(" | ") : "";
         state.message =
           failCount > 0
-            ? `已刷新 ${okCount} 个账号，另有 ${failCount} 个账号需重新登录`
-            : `已成功静默刷新全部 ${okCount} 个账号真实额度`;
+            ? `已刷新 ${okCount} 个账号（${detailText}），另有 ${failCount} 个账号需重新登录`
+            : detailText
+              ? `已刷新真实数据：${detailText}`
+              : `已成功静默刷新全部 ${okCount} 个账号`;
         state.lastResult = { ok: true, summary: state.message };
       }
     } catch (err) {

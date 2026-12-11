@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Info, Loader2 } from "lucide-react";
+import { Info, Loader2, Zap } from "lucide-react";
 import { TopNav, type DashboardViewMode } from "@/components/layout/top-nav";
 import { CompactSummaryBar } from "@/components/dashboard/compact-summary-bar";
 import { AccountGrid } from "@/components/dashboard/account-grid";
@@ -46,6 +46,8 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
 
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [viewMode, setViewMode] = React.useState<DashboardViewMode>("accounts");
+  const [realOnly, setRealOnly] = React.useState(false);
+  const [agyTargetId, setAgyTargetId] = React.useState<string>("");
   const [collectorStatus, setCollectorStatus] =
     React.useState<CollectorStatusResponse | null>(null);
   const prevBusyRef = React.useRef(false);
@@ -90,15 +92,32 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
     [data.accounts, dialogState.accountId],
   );
 
-  // Derive live recommendations & alerts immediately from current accounts + settings
+  React.useEffect(() => {
+    const bound = collectorStatus?.config.agyBoundAccountId;
+    if (bound && data.accounts.some((a) => a.id === bound)) {
+      setAgyTargetId(bound);
+    } else if (!agyTargetId && data.accounts[0]) {
+      setAgyTargetId(data.accounts[0].id);
+    }
+  }, [collectorStatus?.config.agyBoundAccountId, data.accounts, agyTargetId]);
+
+  const displayedAccounts = React.useMemo(() => {
+    if (!realOnly) return data.accounts;
+    return data.accounts.map((acc) => ({
+      ...acc,
+      pools: acc.pools.filter((p) => p.lastUpdatedBy === "api"),
+    }));
+  }, [data.accounts, realOnly]);
+
+  // Derive live recommendations & alerts immediately from displayed accounts + settings
   const liveRecommendations = React.useMemo(
-    () => computeRecommendations(data.accounts, data.settings, now),
-    [data.accounts, data.settings, now],
+    () => computeRecommendations(displayedAccounts, data.settings, now),
+    [displayedAccounts, data.settings, now],
   );
 
   const liveAlerts = React.useMemo(
-    () => computeAlerts(data.accounts, data.settings, now),
-    [data.accounts, data.settings, now],
+    () => computeAlerts(displayedAccounts, data.settings, now),
+    [displayedAccounts, data.settings, now],
   );
 
   const refreshDashboard = React.useCallback(async () => {
@@ -706,20 +725,117 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
         />
 
         {/* 主视图：CC Switch 风格极简进度条矩阵 */}
-        <section aria-label="额度主视图" className="space-y-2">
+        <section aria-label="额度主视图" className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-xs font-semibold text-[var(--muted-foreground)] sm:text-sm">
-              {viewMode === "accounts"
-                ? `已接入账号（共 ${data.accounts.length} 个）`
-                : `按权益对比（共 ${data.accounts.length} 个账号）`}
-            </h1>
-            <span className="text-[11px] text-[var(--muted-foreground)]">
-              百分比为剩余比例（Remaining %）· 点击任意一行可快速校准
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="tablist"
+                aria-label="视图切换"
+                className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--muted)]/50 p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "accounts"}
+                  onClick={() => handleViewModeChange("accounts")}
+                  className={
+                    viewMode === "accounts"
+                      ? "min-h-[40px] sm:min-h-[30px] rounded-md bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--foreground)] shadow-sm cursor-pointer"
+                      : "min-h-[40px] sm:min-h-[30px] rounded-md px-2.5 text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+                  }
+                >
+                  按账号
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === "benefits"}
+                  onClick={() => handleViewModeChange("benefits")}
+                  className={
+                    viewMode === "benefits"
+                      ? "min-h-[40px] sm:min-h-[30px] rounded-md bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--foreground)] shadow-sm cursor-pointer"
+                      : "min-h-[40px] sm:min-h-[30px] rounded-md px-2.5 text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+                  }
+                >
+                  按权益
+                </button>
+              </div>
+
+              <div
+                role="group"
+                aria-label="数据来源筛选"
+                className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--muted)]/50 p-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => setRealOnly(false)}
+                  className={
+                    !realOnly
+                      ? "min-h-[40px] sm:min-h-[30px] rounded-md bg-[var(--card)] px-2.5 text-xs font-medium text-[var(--foreground)] shadow-sm cursor-pointer"
+                      : "min-h-[40px] sm:min-h-[30px] rounded-md px-2.5 text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+                  }
+                >
+                  全部项
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRealOnly(true)}
+                  className={
+                    realOnly
+                      ? "min-h-[40px] sm:min-h-[30px] rounded-md bg-[var(--card)] px-2.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 shadow-sm cursor-pointer"
+                      : "min-h-[40px] sm:min-h-[30px] rounded-md px-2.5 text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+                  }
+                >
+                  仅实时采集
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {collectorStatus?.agyAvailability?.available &&
+              data.accounts.length > 0 ? (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2 py-0.5">
+                  {data.accounts.length > 1 ? (
+                    <select
+                      aria-label="选择绑定 Antigravity 的账号"
+                      value={agyTargetId}
+                      onChange={(e) => setAgyTargetId(e.target.value)}
+                      className="min-h-[36px] sm:min-h-[28px] bg-transparent text-xs font-medium text-[var(--foreground)] focus:outline-none"
+                    >
+                      {data.accounts.map((acc) => (
+                        <option
+                          key={acc.id}
+                          value={acc.id}
+                          className="bg-[var(--card)] text-[var(--foreground)]"
+                        >
+                          {acc.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target =
+                        data.accounts.find((a) => a.id === agyTargetId) ??
+                        data.accounts[0];
+                      if (target) void handleSyncAgyAccount(target);
+                    }}
+                    className="inline-flex min-h-[36px] sm:min-h-[28px] items-center gap-1 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>同步本机 Antigravity</span>
+                  </button>
+                </div>
+              ) : null}
+              <span className="hidden text-[11px] text-[var(--muted-foreground)] md:inline">
+                点击行内快速校准
+              </span>
+            </div>
           </div>
           {viewMode === "accounts" ? (
             <AccountGrid
-              accounts={data.accounts}
+              accounts={displayedAccounts}
               now={now}
               recommendations={liveRecommendations}
               collectorStatus={collectorStatus}
@@ -739,7 +855,7 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
             />
           ) : (
             <BenefitGroupView
-              accounts={data.accounts}
+              accounts={displayedAccounts}
               recommendations={liveRecommendations}
               now={now}
               onStatusChange={handleStatusChange}
