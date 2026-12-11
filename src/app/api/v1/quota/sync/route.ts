@@ -123,6 +123,18 @@ export async function POST(request: Request) {
             include: { pools: true },
           });
 
+          if (!existing) {
+            const unboundAccounts = await tx.account.findMany({
+              where: { accountKey: null },
+              include: { pools: true },
+            });
+            existing =
+              unboundAccounts.find(
+                (acc) =>
+                  (acc.emailHint ?? "").trim().toLowerCase() === normalizedKey,
+              ) ?? null;
+          }
+
           let created = false;
 
           if (!existing) {
@@ -178,6 +190,7 @@ export async function POST(request: Request) {
             await tx.account.update({
               where: { id: existing.id },
               data: {
+                ...(!existing.accountKey ? { accountKey: normalizedKey } : {}),
                 ...(input.account?.emailHint !== undefined
                   ? { emailHint: input.account.emailHint }
                   : {}),
