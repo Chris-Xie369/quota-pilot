@@ -62,10 +62,10 @@ V1 虽然实现了多账号管理、口令锁、云端同步（Supabase + Vercel
    - 点击任意单行弹出紧凑 Popover：状态池支持 4 档快速切换（`100% / 50% / 20% / 0%`）、精确百分比滑块/输入、冷却时间微调（`1分钟后` / `+1h` / `+3h` / `+5h` / `设为今日` / 精确时间）；数值池支持快速扣减（`-50/-100`、`-$1/-$5`）与直接改余额。
    - 手机端浮层内所有操作按钮高度保持 `>= 40px`。
 
-### F2 · 精确百分比与时间节奏线（Pace Tick）
-1. **精确百分比字段**：额度池支持 `0–100` 精确百分比（`percentage`），同时向下兼容 V1 的 4 档状态（`full=100%`、`half=50%`、`low=20%`、`limited=0%`）。
+### F2 · 精确剩余比例与时间节奏线（Pace Tick）
+1. **精确剩余比例（Remaining %）**：额度池支持 `0–100` 精确剩余比例（`percentage`），前端统一明确标注为「剩余比例（Remaining %）」，避免与「已用 %」混淆；同时向下兼容 V1 的 4 档状态（`full=100%`、`half=50%`、`low=20%`、`limited=0%`）。
 2. **时间节奏竖线（Pace Tick）**：
-   - 对具备周期长度（`windowHours`，如 `5h`、`168h (7d)`、`24h`、`720h`）和 `nextResetAt` 的额度池，在细进度条上绘制一条垂直白色刻度线，标示「当前周期按均匀消耗应剩余的参考线」。
+   - 对具备周期长度（`windowHours`，如 `5h`、`168h (7d)`、`24h`、`720h`）和 `nextResetAt` 的额度池，在细进度条上绘制一条垂直刻度线，并在 Hover 与点击浮层中明确提示 **「按当前剩余时间参考应剩 XX%」**。
    - **过快耗尽预警**：当实际剩余远低于参考线（`remainingPct < expectedPct - 15`），进度条超耗区间高亮珊瑚红提示（对标 CC Switch）。
    - **防浪费提示**：当临近重置且剩余远高于参考线（`remainingPct > expectedPct + 15`），自动标记可优先消耗。
 
@@ -74,11 +74,10 @@ V1 虽然实现了多账号管理、口令锁、云端同步（Supabase + Vercel
    - 向下兼容 V1 单池同步请求体，新增 **整号批量同步模式（`mode: "batch"`）**。
    - 客户端仅需推送账号唯一键（`accountKey`，默认脱敏/规范化邮箱或指定标识）+ 订阅元信息（`planTier`、`monthlyCost`、`currency`、`billingDay`）+ 多个额度池的实时数据（`poolKey`、`percentage` / `remainingValue` / `totalValue` / `nextResetAt` / `windowHours` / `windowLabel`），服务端自动执行 **创建或更新（Upsert）**。
    - 同步时**保留用户自定义的显示偏好**（如手动改过的别名 `name`、色标 `colorTag`、生态标签 `ecosystemTags`、卡片顺序 `sortOrder`），仅自动刷新真实客观数据与 `lastSyncedAt`。
-2. **配套「QuotaPilot Auto-Sync」Chrome 扩展（`extension/`）**：
+2. **配套「QuotaPilot Auto-Sync」Chrome 扩展（`extension/`，Phase 2 分步交付）**：
    - 支持在用户多个 **Chrome Profile** 中分别安装并绑定对应的 `accountKey`、线上地址（`https://quota-pilot.vercel.app`）与 `SYNC_API_KEY`（测试连通性接口 `GET /api/v1/quota/sync/status`）。
-   - **分层后台定时自动刷新（`chrome.alarms` + 被动顺手捕获）**：
-     - **高频源（每 15 分钟 + 页面访问顺手捕获）**：`labs.google`（Flow Credits 真实余额、总额与周期）、`gemini.google.com`（当前账号登录确认与限流提示捕获）。
-     - **低频源（浏览器启动时 + 每 6 小时）**：`one.google.com`（真实 Google One 订阅档位、月费价格、币种与下次续费/扣费日）、`console.cloud.google.com/billing`（真实 Cloud 月度赠金剩余额度）。
+   - **采集方式（零打扰优先）**：以 **被动顺手捕获 + Popup 一键立即同步** 为主；`passive-capture.js` 仅负责提取 DOM 数据并通过 `chrome.runtime.sendMessage` 交由 `background.js` 统一调用 Vercel API（规避 Google 页面 CSP/CORS 限制）。后台静默打开标签采集改为**可配置开关（默认关闭；开启后高频间隔 >= 60 分钟，或仅在浏览器启动时刷新低频账单页）**。
+   - **解析器分步优先级**：① 先跑通 Google Flow + Google One → ② 再做 Gemini 限流检测 → ③ 最后适配 Cloud Billing（解析不到时优雅降级省略，绝不覆盖手动兜底值）。
    - **极简手动兜底**：扩展 Popup 展示各源最近同步时间与状态，并提供 **`↻ 立即全量同步`** 按钮；若某网站登录态失效或触发验证，展示 `待登录` 提示并一键直达对应官方页面。
 3. **Antigravity 与外部CLI/客户端通道兼容**：
    - 面板数据模型原生支持 Antigravity `5h / 7d` 多窗口精确百分比与倒计时展示；
