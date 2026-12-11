@@ -168,3 +168,26 @@ export function computePaceInfo(
     tooltip: `剩余比例 ${remainingPct}%（按当前剩余时间参考应剩 ${expectedRemainingPct}% · ${note}）`,
   };
 }
+
+export const POOL_DISPLAY_PRIORITY: readonly string[] = [
+  "gemini_web",
+  "gemini_weekly",
+  "ag_gemini",
+  "ag_gemini_weekly",
+  "ag_claude",
+  "ag_claude_weekly",
+  "flow_credits",
+  "cloud_credit",
+];
+
+export function comparePoolDisplayOrder(
+  a: { poolKey: string; sortOrder?: number },
+  b: { poolKey: string; sortOrder?: number },
+): number {
+  const idxA = POOL_DISPLAY_PRIORITY.indexOf(a.poolKey);
+  const idxB = POOL_DISPLAY_PRIORITY.indexOf(b.poolKey);
+  if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+  if (idxA !== -1) return -1;
+  if (idxB !== -1) return 1;
+  return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+}

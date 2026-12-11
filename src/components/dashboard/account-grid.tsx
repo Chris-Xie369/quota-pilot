@@ -17,6 +17,7 @@ interface AccountGridProps {
   recommendations: RecommendationItem[];
   collectorStatus: CollectorStatusResponse | null;
   onConnectGoogleAccount: () => void;
+  onSyncAgyAccount: (account: AccountDto) => void;
   onRefreshAccount: (account: AccountDto) => void;
   onReloginAccount: (account: AccountDto) => void;
   onMoveAccount: (accountId: string, direction: "prev" | "next") => void;
@@ -34,6 +35,7 @@ export function AccountGrid({
   recommendations,
   collectorStatus,
   onConnectGoogleAccount,
+  onSyncAgyAccount,
   onRefreshAccount,
   onReloginAccount,
   onMoveAccount,
@@ -45,6 +47,8 @@ export function AccountGrid({
   onSetRemaining,
 }: AccountGridProps) {
   const collectorAvailable = Boolean(collectorStatus?.availability.available);
+  const agyAvailable = Boolean(collectorStatus?.agyAvailability?.available);
+  const agyBoundAccountId = collectorStatus?.config.agyBoundAccountId ?? null;
   const boundSet = new Set(collectorStatus?.boundAccountIds ?? []);
   const jobBusy = Boolean(collectorStatus?.job.busy);
   const targetId = collectorStatus?.job.targetAccountId ?? null;
@@ -81,6 +85,8 @@ export function AccountGrid({
           now={now}
           recommendations={recommendations}
           collectorAvailable={collectorAvailable}
+          agyAvailable={agyAvailable}
+          isAgyBound={agyBoundAccountId === account.id}
           isLocallyBound={boundSet.has(account.id)}
           collectorBusy={jobBusy}
           isRefreshingThisAccount={
@@ -90,6 +96,7 @@ export function AccountGrid({
           }
           canMovePrev={index > 0}
           canMoveNext={index < accounts.length - 1}
+          onSyncAgyAccount={onSyncAgyAccount}
           onRefreshAccount={onRefreshAccount}
           onReloginAccount={onReloginAccount}
           onMovePrev={(acc) => onMoveAccount(acc.id, "prev")}

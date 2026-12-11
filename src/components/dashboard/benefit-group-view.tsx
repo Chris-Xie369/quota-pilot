@@ -12,6 +12,7 @@ import {
   formatCurrency,
   formatSyncAgo,
 } from "@/lib/utils";
+import { POOL_DISPLAY_PRIORITY } from "@/lib/quota/pace";
 import type {
   AccountDto,
   QuotaPoolDto,
@@ -19,13 +20,7 @@ import type {
   RecommendationItem,
 } from "@/types/quota";
 
-const GROUP_PRIORITY = [
-  "ag_gemini",
-  "ag_claude",
-  "gemini_web",
-  "flow_credits",
-  "cloud_credit",
-];
+const GROUP_PRIORITY = POOL_DISPLAY_PRIORITY;
 
 interface BenefitGroupViewProps {
   accounts: AccountDto[];

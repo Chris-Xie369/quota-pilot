@@ -7,6 +7,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { prisma } from "@/lib/prisma";
 import { applyBatchSyncToDatabase } from "@/lib/quota/sync-service";
 import { syncQuotaBatchSchema } from "@/lib/validators";
+import { collectLocalAgyQuotas, detectAgyCli } from "@/lib/collector/agy-cli";
 import {
   detectLocalChrome,
   getAccountProfileDir,
@@ -713,6 +714,7 @@ export function startInteractiveConnectJob(params?: {
         accountKey,
         chromeProfile: existingAccount?.chromeProfile || "本机独立会话",
         parsedResults: collected.parsedResults,
+        source: "local_collector",
         syncStatus: "synced",
         syncError: null,
       });
@@ -836,11 +838,25 @@ async function refreshAccountInternal(
       accountKey,
       chromeProfile: account.chromeProfile,
       parsedResults: collected.parsedResults,
+      source: "local_collector",
       syncStatus: "synced",
       syncError: null,
     });
 
     const parsedBatch = syncQuotaBatchSchema.parse(rawPayload);
+
+    let agySummary = "";
+    if (config.agyBoundAccountId === account.id) {
+      const agy = detectAgyCli();
+      if (agy.available && agy.agyPath) {
+        const agyRes = await collectLocalAgyQuotas(agy.agyPath);
+        if (agyRes.ok && agyRes.pools.length > 0) {
+          parsedBatch.pools.push(...agyRes.pools);
+          agySummary = agyRes.summary;
+        }
+      }
+    }
+
     if (!hasExtractedRealFields(parsedBatch)) {
       const msg = "未从页面提取到真实额度数据，请点右上角「⋯ → 采集设置与诊断」查看原因";
       await prisma.account.update({
@@ -856,9 +872,10 @@ async function refreshAccountInternal(
 
     await applyBatchSyncToDatabase(parsedBatch, { accountIdHint: account.id });
 
+    const baseSummary = summarizeCollectedResults(collected.parsedResults);
     return {
       ok: true,
-      summary: summarizeCollectedResults(collected.parsedResults),
+      summary: agySummary ? `${baseSummary} · AGY: ${agySummary}` : baseSummary,
       diagnostics: collected.diagnostics,
     };
   } catch (err) {

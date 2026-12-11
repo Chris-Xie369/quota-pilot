@@ -148,10 +148,16 @@ export interface CollectorStatusResponse {
     chromePath: string | null;
     reason?: string;
   };
+  agyAvailability?: {
+    available: boolean;
+    agyPath: string | null;
+    reason?: string;
+  };
   config: {
     autoRefreshEnabled: boolean;
     intervalMinutes: number;
     includeCloudBilling: boolean;
+    agyBoundAccountId?: string | null;
   };
   boundAccountIds: string[];
   job: {

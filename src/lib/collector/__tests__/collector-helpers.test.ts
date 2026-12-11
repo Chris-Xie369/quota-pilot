@@ -64,6 +64,7 @@ describe("collector config persistence and clamping", () => {
       autoRefreshEnabled: false,
       intervalMinutes: 120,
       includeCloudBilling: true,
+      agyBoundAccountId: null,
     });
 
     const reloaded = readCollectorConfig(cfgPath);

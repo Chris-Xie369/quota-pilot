@@ -6,12 +6,14 @@ export interface CollectorConfig {
   autoRefreshEnabled: boolean;
   intervalMinutes: number;
   includeCloudBilling: boolean;
+  agyBoundAccountId: string | null;
 }
 
 export const DEFAULT_COLLECTOR_CONFIG: CollectorConfig = {
   autoRefreshEnabled: true,
   intervalMinutes: 60,
   includeCloudBilling: false,
+  agyBoundAccountId: null,
 };
 
 export function clampCollectorConfig(
@@ -32,6 +34,10 @@ export function clampCollectorConfig(
       typeof raw?.includeCloudBilling === "boolean"
         ? raw.includeCloudBilling
         : DEFAULT_COLLECTOR_CONFIG.includeCloudBilling,
+    agyBoundAccountId:
+      typeof raw?.agyBoundAccountId === "string" && raw.agyBoundAccountId.trim()
+        ? raw.agyBoundAccountId.trim()
+        : null,
   };
 }
 

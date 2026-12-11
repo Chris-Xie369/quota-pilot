@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { detectAgyCli } from "@/lib/collector/agy-cli";
 import {
   detectLocalChrome,
   hasAccountLocalProfile,
@@ -14,6 +15,7 @@ export async function GET() {
   try {
     ensureCollectorSchedulerStarted();
     const availability = detectLocalChrome();
+    const agyAvailability = detectAgyCli();
     const config = readCollectorConfig();
     const job = getCollectorPublicState();
 
@@ -26,6 +28,7 @@ export async function GET() {
 
     return NextResponse.json({
       availability,
+      agyAvailability,
       config,
       boundAccountIds,
       job,

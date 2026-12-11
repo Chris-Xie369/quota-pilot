@@ -103,6 +103,7 @@ export function buildBatchSyncPayload({
   accountKey,
   chromeProfile,
   parsedResults,
+  source = "chrome_extension",
   syncStatus = "synced",
   syncError = null,
 }) {
@@ -146,7 +147,7 @@ export function buildBatchSyncPayload({
   return {
     mode: "batch",
     accountKey: normalizedKey,
-    source: "chrome_extension",
+    source,
     account: mergedAccount,
     syncStatus,
     syncError,

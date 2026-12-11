@@ -101,6 +101,7 @@ export function buildBatchSyncPayload(params: {
   accountKey: string;
   chromeProfile?: string | null;
   parsedResults: ParsedSourceResult[];
+  source?: string;
   syncStatus?: "manual" | "synced" | "stale" | "needs_login" | "error";
   syncError?: string | null;
 }): Record<string, unknown>;

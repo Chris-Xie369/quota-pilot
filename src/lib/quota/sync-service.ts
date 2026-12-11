@@ -144,12 +144,18 @@ export async function applyBatchSyncToDatabase(
             ? normalizedKey.split("@")[0]!
             : normalizedKey);
 
-        const templatePools = buildCoreTemplatePools(
-          planTier,
-          input.account?.billingDay,
-          now,
-          timeZone,
-        );
+        const isAutoCollectorSource =
+          input.source === "chrome_extension" ||
+          input.source === "local_collector" ||
+          input.source === "agy_cli";
+        const templatePools = isAutoCollectorSource
+          ? []
+          : buildCoreTemplatePools(
+              planTier,
+              input.account?.billingDay,
+              now,
+              timeZone,
+            );
         const incomingKeys = new Set(input.pools.map((p) => p.poolKey));
         const missingTemplates = templatePools.filter(
           (tpl) => !incomingKeys.has(tpl.poolKey),

@@ -217,6 +217,32 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
     }
   };
 
+  const handleSyncAgyAccount = async (account: AccountDto) => {
+    setNotice({ kind: "info", text: `正在读取本机 Antigravity 真实额度并绑定到「${account.name}」...` });
+    try {
+      const res = await fetch("/api/collector/agy-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId: account.id, bindAsActive: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setNotice({
+          kind: "error",
+          text: json.error || "读取本机 Antigravity 配额失败",
+        });
+        return;
+      }
+      await Promise.all([refreshDashboard(), fetchCollectorStatus()]);
+      setNotice({
+        kind: "info",
+        text: `已将本机 Antigravity 真实额度同步到「${account.name}」：${json.summary}`,
+      });
+    } catch {
+      setNotice({ kind: "error", text: "调用本机 Antigravity 同步失败" });
+    }
+  };
+
   const triggerAutoReset = React.useCallback(async () => {
     if (isResettingRef.current) return;
     isResettingRef.current = true;
@@ -698,6 +724,7 @@ export function DashboardShell({ initialData }: DashboardShellProps) {
               recommendations={liveRecommendations}
               collectorStatus={collectorStatus}
               onConnectGoogleAccount={() => void handleConnectGoogleAccount()}
+              onSyncAgyAccount={(acc) => void handleSyncAgyAccount(acc)}
               onRefreshAccount={(acc) => void handleRefreshCollector(acc.id)}
               onReloginAccount={(acc) => void handleConnectGoogleAccount(acc.id)}
               onMoveAccount={handleMoveAccount}

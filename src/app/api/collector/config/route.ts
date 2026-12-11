@@ -8,6 +8,7 @@ const collectorConfigSchema = z.object({
   autoRefreshEnabled: z.boolean().optional(),
   intervalMinutes: z.number().int().min(30).max(1440).optional(),
   includeCloudBilling: z.boolean().optional(),
+  agyBoundAccountId: z.string().uuid().nullable().optional(),
 });
 
 export async function PATCH(request: Request) {

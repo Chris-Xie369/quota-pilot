@@ -8,6 +8,7 @@ import {
   MoreHorizontal,
   Pencil,
   RefreshCw,
+  Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -15,6 +16,7 @@ import {
   CompactPoolRow,
   type PoolUpdatePayload,
 } from "@/components/pools/compact-pool-row";
+import { comparePoolDisplayOrder } from "@/lib/quota/pace";
 import { cn, formatBillingCountdown, formatCurrency, formatSyncAgo } from "@/lib/utils";
 import type {
   AccountDto,
@@ -42,11 +44,14 @@ interface AccountCardProps {
   now: Date;
   recommendations: RecommendationItem[];
   collectorAvailable: boolean;
+  agyAvailable: boolean;
+  isAgyBound: boolean;
   isLocallyBound: boolean;
   collectorBusy: boolean;
   isRefreshingThisAccount: boolean;
   canMovePrev: boolean;
   canMoveNext: boolean;
+  onSyncAgyAccount: (account: AccountDto) => void;
   onRefreshAccount: (account: AccountDto) => void;
   onReloginAccount: (account: AccountDto) => void;
   onMovePrev: (account: AccountDto) => void;
@@ -64,11 +69,14 @@ export function AccountCard({
   now,
   recommendations,
   collectorAvailable,
+  agyAvailable,
+  isAgyBound,
   isLocallyBound,
   collectorBusy,
   isRefreshingThisAccount,
   canMovePrev,
   canMoveNext,
+  onSyncAgyAccount,
   onRefreshAccount,
   onReloginAccount,
   onMovePrev,
@@ -101,9 +109,10 @@ export function AccountCard({
     };
   }, [menuOpen]);
 
-  const corePools = account.pools.filter(
-    (pool) => pool.layer === "core" && pool.enabled,
-  );
+  const corePools = account.pools
+    .filter((pool) => pool.layer === "core" && pool.enabled)
+    .slice()
+    .sort(comparePoolDisplayOrder);
   const optionalPools = account.pools.filter(
     (pool) => pool.layer === "optional" && pool.enabled,
   );
@@ -159,6 +168,14 @@ export function AccountCard({
             <Badge variant={getPlanBadgeVariant(account.planTier)} className="shrink-0">
               {account.planTier}
             </Badge>
+            {isAgyBound ? (
+              <Badge
+                variant="outline"
+                className="hidden shrink-0 border-violet-500/40 bg-violet-500/10 px-1.5 py-0 text-[10px] text-violet-600 dark:text-violet-300 sm:inline-flex"
+              >
+                Antigravity 在用
+              </Badge>
+            ) : null}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -229,6 +246,21 @@ export function AccountCard({
                     <Pencil className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                     <span>编辑与扩展池</span>
                   </button>
+                  {agyAvailable ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={collectorBusy}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onSyncAgyAccount(account);
+                      }}
+                      className="flex min-h-[40px] sm:min-h-[32px] w-full items-center gap-2 rounded-md px-2 text-left text-xs text-violet-600 dark:text-violet-300 hover:bg-violet-500/10 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>同步本机 Antigravity</span>
+                    </button>
+                  ) : null}
                   {collectorAvailable ? (
                     <button
                       type="button"

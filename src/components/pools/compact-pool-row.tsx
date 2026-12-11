@@ -248,8 +248,8 @@ export function CompactPoolRow({
             : "hover:bg-[var(--muted)]/70",
         )}
       >
-        {/* Left: Name + Window Pill + Optional Highlight */}
-        <div className="flex min-w-0 w-[132px] sm:w-[152px] shrink-0 items-center gap-1.5">
+        {/* Left: Sync Status Dot + Name + Window Pill + Optional Highlight */}
+        <div className="flex min-w-0 w-[156px] sm:w-[184px] shrink-0 items-center gap-1.5">
           {accountInfo ? (
             <span
               className="h-2 w-2 shrink-0 rounded-full"
@@ -257,20 +257,26 @@ export function CompactPoolRow({
               aria-hidden="true"
             />
           ) : null}
+          <span
+            className={cn(
+              "h-1.5 w-1.5 shrink-0 rounded-full",
+              pool.lastUpdatedBy === "api"
+                ? "bg-emerald-500"
+                : "border border-zinc-400/70 dark:border-zinc-500/70",
+            )}
+            title={
+              pool.lastUpdatedBy === "api"
+                ? "真实实时采集数据"
+                : "手动或预设估算值（尚未自动采集）"
+            }
+            aria-hidden="true"
+          />
           <span className="truncate text-xs font-medium text-[var(--foreground)]">
             {displayLabel}
           </span>
           {windowBadge ? (
             <span className="shrink-0 rounded bg-[var(--muted)] px-1 py-0.2 text-[10px] font-medium text-[var(--muted-foreground)]">
               {windowBadge}
-            </span>
-          ) : null}
-          {pool.lastUpdatedBy === "api" ? (
-            <span
-              title="来自本机自动采集或同步接口的真实数据"
-              className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.2 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
-            >
-              实时
             </span>
           ) : null}
           {highlightBadge === "expiring" ? (
