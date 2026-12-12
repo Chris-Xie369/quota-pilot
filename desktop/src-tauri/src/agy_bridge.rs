@@ -31,6 +31,8 @@ const STATUSLINE_FLAG: &str = "--report-agy-statusline";
 const STOP_HOOK_FLAG: &str = "--report-agy-stop";
 const STOP_HOOK_TIMEOUT_SECS: u64 = 15;
 const STOP_CLI_WAIT_BUDGET: Duration = Duration::from_secs(8);
+const STALE_HOOK_PATH_WARNING: &str =
+    "检测到旧版 Antigravity Hook 路径，请点击「开启」自动更新为当前程序路径";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgyHookError {
@@ -848,21 +850,70 @@ fn is_quotapilot_statusline_command(cmd: &str) -> bool {
     cmd.contains(STATUSLINE_FLAG)
 }
 
-fn has_quotapilot_stop_hook(hooks_map: &Map<String, Value>) -> bool {
+fn extract_command_executable(cmd: &str) -> Option<&str> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let token = rest[..end].trim();
+        return if token.is_empty() { None } else { Some(token) };
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        let token = rest[..end].trim();
+        return if token.is_empty() { None } else { Some(token) };
+    }
+    trimmed.split_whitespace().next().filter(|s| !s.is_empty())
+}
+
+fn normalize_exe_path_for_compare(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        stripped.replace('/', "\\").to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        stripped
+    }
+}
+
+fn command_matches_exe_path(cmd: &str, exe_path: &Path) -> bool {
+    let Some(token) = extract_command_executable(cmd) else {
+        return false;
+    };
+    let expected = exe_path.to_string_lossy();
+    normalize_exe_path_for_compare(token) == normalize_exe_path_for_compare(&expected)
+}
+
+fn extract_quotapilot_stop_commands(hooks_map: &Map<String, Value>) -> Vec<String> {
     hooks_map
         .get(QUOTAPILOT_HOOK_KEY)
         .and_then(|v| v.get("Stop"))
         .and_then(|v| v.as_array())
         .map(|arr| {
-            arr.iter().any(|entry| {
-                entry
-                    .get("command")
-                    .and_then(|c| c.as_str())
-                    .map(|s| s.contains(STOP_HOOK_FLAG))
-                    .unwrap_or(false)
-            })
+            arr.iter()
+                .filter_map(|entry| {
+                    entry
+                        .get("command")
+                        .and_then(|c| c.as_str())
+                        .map(str::trim)
+                        .filter(|s| s.contains(STOP_HOOK_FLAG))
+                        .map(ToString::to_string)
+                })
+                .collect()
         })
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 fn backup_file_if_needed(
@@ -889,7 +940,7 @@ fn backup_file_if_needed(
     Ok(())
 }
 
-pub fn inspect_hooks_status(gemini_dir: &Path, _exe_path: &Path) -> AgyHookInspectResult {
+pub fn inspect_hooks_status(gemini_dir: &Path, exe_path: &Path) -> AgyHookInspectResult {
     let (settings_path, _, hooks_path, _) = settings_paths(gemini_dir);
 
     let settings_map = match read_json_object_or_empty(&settings_path) {
@@ -914,8 +965,17 @@ pub fn inspect_hooks_status(gemini_dir: &Path, _exe_path: &Path) -> AgyHookInspe
 
     let statusline_cmd = extract_statusline_command(&settings_map);
     let mut conflict_warning: Option<String> = None;
+    let mut has_stale_path = false;
+
     let has_our_statusline = match statusline_cmd.as_deref() {
-        Some(cmd) if is_quotapilot_statusline_command(cmd) => true,
+        Some(cmd) if is_quotapilot_statusline_command(cmd) => {
+            if command_matches_exe_path(cmd, exe_path) {
+                true
+            } else {
+                has_stale_path = true;
+                false
+            }
+        }
         Some(foreign) => {
             conflict_warning = Some(format!(
                 "检测到已有自定义 statusLine: {}（默认保护不覆盖）",
@@ -926,7 +986,23 @@ pub fn inspect_hooks_status(gemini_dir: &Path, _exe_path: &Path) -> AgyHookInspe
         None => false,
     };
 
-    let has_our_stop = has_quotapilot_stop_hook(&hooks_map);
+    let stop_cmds = extract_quotapilot_stop_commands(&hooks_map);
+    let has_our_stop = if stop_cmds.is_empty() {
+        false
+    } else if stop_cmds
+        .iter()
+        .all(|cmd| command_matches_exe_path(cmd, exe_path))
+    {
+        true
+    } else {
+        has_stale_path = true;
+        false
+    };
+
+    if conflict_warning.is_none() && has_stale_path {
+        conflict_warning = Some(STALE_HOOK_PATH_WARNING.to_string());
+    }
+
     let installed = has_our_statusline && has_our_stop && conflict_warning.is_none();
 
     AgyHookInspectResult {
@@ -1075,6 +1151,18 @@ fn read_inbox_raw_with_retry(inbox_path: &Path) -> Option<String> {
     None
 }
 
+fn compute_inbox_digest(raw: &str) -> String {
+    let normalized = raw.trim();
+    // 128-bit FNV-1a + length for deterministic, dependency-free cross-restart deduplication
+    let mut hash: u128 = 0x6c62272e07bb0142_62b821756295c58d;
+    const PRIME: u128 = 0x0000000001000000_000000000000013b;
+    for byte in normalized.as_bytes() {
+        hash ^= *byte as u128;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("fnv1a128:{:032x}:{}", hash, normalized.len())
+}
+
 pub fn ingest_inbox_file_into_store(
     inbox_path: &Path,
     store: &mut AppStore,
@@ -1090,12 +1178,26 @@ pub fn ingest_inbox_file_into_store(
         }
     }
 
+    let digest = compute_inbox_digest(&raw);
+    if store.state.last_ingested_inbox_digest.as_deref() == Some(digest.as_str()) {
+        let mut guard = tracker.last_raw.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(raw);
+        return None;
+    }
+
     let Ok(inbox) = serde_json::from_str::<AgyInboxPayload>(&raw) else {
         return None;
     };
 
     let outcome = ingest_inbox_into_state(&mut store.state, &mut store.config, &inbox, now);
-    if outcome.state_changed {
+    let ingested_payload = outcome.updated_account_id.is_some() || outcome.pending_stored;
+    if ingested_payload
+        && store.state.last_ingested_inbox_digest.as_deref() != Some(digest.as_str())
+    {
+        store.state.last_ingested_inbox_digest = Some(digest);
+    }
+
+    if outcome.state_changed || ingested_payload {
         let _ = store.save_atomic();
     }
     if outcome.config_changed {
@@ -1857,5 +1959,248 @@ mod tests {
         store.delete_account(&bound_id).unwrap();
         assert_eq!(store.config.agy_bound_account_id, None);
         assert_eq!(store.state.active_agy_email, None);
+    }
+
+    #[test]
+    fn test_restart_does_not_reingest_stale_inbox_or_resurrect_deleted_account() {
+        let dir = tempdir().unwrap();
+        let inbox_path = resolve_inbox_path(dir.path());
+        let t1 = Utc.with_ymd_and_hms(2026, 12, 12, 1, 0, 0).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 12, 12, 2, 0, 0).unwrap();
+
+        let statusline_json = json!({
+            "email": "studio@gmail.com",
+            "plan_tier": "Ultra",
+            "quota": {
+                "gemini-5h": {
+                    "remaining_fraction": 0.77,
+                    "reset_time": "2026-12-12T06:00:00Z"
+                }
+            }
+        })
+        .to_string();
+        assert!(write_statusline_inbox_from_str(&statusline_json, dir.path()).unwrap());
+
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let tracker = InboxTracker::new();
+        let first_outcome =
+            ingest_inbox_file_into_store(&inbox_path, &mut store, &tracker, t1).unwrap();
+        assert!(first_outcome.state_changed);
+        assert_eq!(store.state.accounts.len(), 1);
+        let initial_digest = store
+            .state
+            .last_ingested_inbox_digest
+            .clone()
+            .expect("digest should be persisted on ingest");
+        let acc_id = store.state.accounts[0].id.clone();
+
+        // Delete the AGY account while the leftover agy-inbox.json remains on disk
+        store.delete_account(&acc_id).unwrap();
+        assert!(store.state.accounts.is_empty());
+        assert_eq!(
+            store.state.last_ingested_inbox_digest.as_deref(),
+            Some(initial_digest.as_str())
+        );
+        assert!(inbox_path.exists());
+
+        // Simulate app restart: fresh AppStore from disk and fresh InboxTracker in memory
+        let mut reloaded_store = AppStore::load_from_dir(dir.path()).unwrap();
+        assert_eq!(
+            reloaded_store.state.last_ingested_inbox_digest.as_deref(),
+            Some(initial_digest.as_str())
+        );
+        let fresh_tracker = InboxTracker::new();
+        let restart_outcome =
+            ingest_inbox_file_into_store(&inbox_path, &mut reloaded_store, &fresh_tracker, t2);
+        assert!(
+            restart_outcome.is_none(),
+            "stale agy-inbox.json must not be re-ingested after restart"
+        );
+        assert!(
+            reloaded_store.state.accounts.is_empty(),
+            "deleted AGY account must stay deleted after restart"
+        );
+
+        // Importing a backup preserves last_ingested_inbox_digest so stale inbox stays blocked
+        let backup_json = json!({
+            "schemaVersion": 2,
+            "settings": {
+                "defaultResetAlertDays": 5,
+                "billingAlertDays": 3,
+                "expiringSoonHours": 3
+            },
+            "accounts": []
+        })
+        .to_string();
+        reloaded_store.import_backup_json(&backup_json, t2).unwrap();
+        let post_import_store = AppStore::load_from_dir(dir.path()).unwrap();
+        assert_eq!(
+            post_import_store.state.last_ingested_inbox_digest.as_deref(),
+            Some(initial_digest.as_str())
+        );
+
+        // A genuinely new stop_hook payload updates last_ingested_inbox_digest (pending_agy_snapshot)
+        let stop_payload = AgyInboxPayload {
+            email: None,
+            plan_tier: None,
+            summary: Some("Gemini 5h 60%".to_string()),
+            captured_at: t2.to_rfc3339(),
+            pools: vec![BatchPoolInput {
+                pool_key: "ag_gemini".to_string(),
+                category: Some("antigravity".to_string()),
+                layer: Some("core".to_string()),
+                name: Some("Antigravity · Gemini 5h".to_string()),
+                mode: Some("status".to_string()),
+                status: None,
+                percentage: Some(60.0),
+                remaining_value: None,
+                total_value: None,
+                unit: None,
+                quick_step: None,
+                quick_step_secondary: None,
+                reset_type: Some("rolling_cooldown".to_string()),
+                cooldown_hours: Some(5.0),
+                daily_reset_time: None,
+                reset_day_of_month: None,
+                window_hours: Some(5.0),
+                window_label: Some("5h".to_string()),
+                next_reset_at: Some(None),
+            }],
+            source: Some("stop_hook".to_string()),
+        };
+        write_atomic_json_fast(&inbox_path, &stop_payload).unwrap();
+
+        let mut store3 = AppStore::load_from_dir(dir.path()).unwrap();
+        let tracker3 = InboxTracker::new();
+        let pending_outcome =
+            ingest_inbox_file_into_store(&inbox_path, &mut store3, &tracker3, t2).unwrap();
+        assert!(pending_outcome.pending_stored);
+        assert!(store3.state.pending_agy_snapshot.is_some());
+        let pending_digest = store3.state.last_ingested_inbox_digest.clone().unwrap();
+        assert_ne!(pending_digest, initial_digest);
+
+        // Reload with fresh tracker -> identical pending inbox is skipped cleanly
+        let mut store4 = AppStore::load_from_dir(dir.path()).unwrap();
+        let tracker4 = InboxTracker::new();
+        assert!(
+            ingest_inbox_file_into_store(&inbox_path, &mut store4, &tracker4, t2).is_none()
+        );
+    }
+
+    #[test]
+    fn test_inspect_hooks_status_detects_stale_executable_paths() {
+        let dir = tempdir().unwrap();
+        let gemini_dir = dir.path().join(".gemini");
+        let old_exe = PathBuf::from(r"C:\Apps\QuotaPilot-v1\quotapilot.exe");
+        let new_exe = PathBuf::from(r"C:\Apps\QuotaPilot-v2\quotapilot.exe");
+
+        // Install hooks pointing to old_exe
+        install_hooks_in_dir(&gemini_dir, &old_exe, false).unwrap();
+        let at_old = inspect_hooks_status(&gemini_dir, &old_exe);
+        assert!(at_old.installed);
+        assert!(at_old.conflict_warning.is_none());
+
+        // Inspecting from new_exe must flag stale path instead of reporting installed=true
+        let at_new = inspect_hooks_status(&gemini_dir, &new_exe);
+        assert!(
+            !at_new.installed,
+            "stale executable path must report installed == false"
+        );
+        assert_eq!(
+            at_new.conflict_warning.as_deref(),
+            Some("检测到旧版 Antigravity Hook 路径，请点击「开启」自动更新为当前程序路径")
+        );
+
+        // Verbatim `\\?\` prefix (and case differences on Windows) normalize cleanly to match
+        let settings_path = gemini_dir.join("antigravity-cli").join("settings.json");
+        let hooks_path = gemini_dir.join("config").join("hooks.json");
+        let verbatim_new_exe = PathBuf::from(r"\\?\C:\Apps\QuotaPilot-v2\quotapilot.exe");
+        install_hooks_in_dir(&gemini_dir, &verbatim_new_exe, false).unwrap();
+        let with_verbatim = inspect_hooks_status(&gemini_dir, &new_exe);
+        assert!(with_verbatim.installed);
+        assert!(with_verbatim.conflict_warning.is_none());
+
+        #[cfg(target_os = "windows")]
+        {
+            let upper_new_exe = PathBuf::from(r"c:\apps\QUOTAPILOT-V2\QUOTAPILOT.EXE");
+            let case_folded = inspect_hooks_status(&gemini_dir, &upper_new_exe);
+            assert!(case_folded.installed);
+            assert!(case_folded.conflict_warning.is_none());
+        }
+
+        // Unquoted stale statusLine + current Stop hook also reports stale
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": "/opt/quotapilot-v1/quotapilot --report-agy-statusline",
+                    "stack_with_default": true
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&json!({
+                "quotapilot-agy-sync": {
+                    "Stop": [{
+                        "type": "command",
+                        "command": "/opt/quotapilot-v2/quotapilot --report-agy-stop",
+                        "timeout": 15
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let unix_new_exe = PathBuf::from("/opt/quotapilot-v2/quotapilot");
+        let mixed_inspect = inspect_hooks_status(&gemini_dir, &unix_new_exe);
+        assert!(!mixed_inspect.installed);
+        assert!(mixed_inspect.conflict_warning.is_some());
+
+        // Matching unquoted path succeeds cleanly
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&json!({
+                "statusLine": {
+                    "type": "command",
+                    "command": "/opt/quotapilot-v2/quotapilot --report-agy-statusline",
+                    "stack_with_default": true
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let matched_unquoted = inspect_hooks_status(&gemini_dir, &unix_new_exe);
+        assert!(matched_unquoted.installed);
+        assert!(matched_unquoted.conflict_warning.is_none());
+
+        // Stale Stop hook alone also triggers warning
+        std::fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&json!({
+                "quotapilot-agy-sync": {
+                    "Stop": [{
+                        "type": "command",
+                        "command": "\"/opt/quotapilot-v1/quotapilot\" --report-agy-stop",
+                        "timeout": 15
+                    }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let stale_stop_only = inspect_hooks_status(&gemini_dir, &unix_new_exe);
+        assert!(!stale_stop_only.installed);
+        assert!(stale_stop_only.conflict_warning.is_some());
+
+        // Re-installing with force=false updates stale QuotaPilot hooks automatically
+        install_hooks_in_dir(&gemini_dir, &unix_new_exe, false).unwrap();
+        let after_repair = inspect_hooks_status(&gemini_dir, &unix_new_exe);
+        assert!(after_repair.installed);
+        assert!(after_repair.conflict_warning.is_none());
     }
 }

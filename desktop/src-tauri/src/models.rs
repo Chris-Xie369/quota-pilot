@@ -193,6 +193,8 @@ pub struct LocalState {
     #[serde(default)]
     pub pending_agy_snapshot: Option<AgyInboxPayload>,
     #[serde(default)]
+    pub last_ingested_inbox_digest: Option<String>,
+    #[serde(default)]
     pub last_cloud_sync_at: Option<String>,
     #[serde(default)]
     pub last_cloud_sync_error: Option<String>,
@@ -206,6 +208,7 @@ impl Default for LocalState {
             settings: LocalSettings::default(),
             active_agy_email: None,
             pending_agy_snapshot: None,
+            last_ingested_inbox_digest: None,
             last_cloud_sync_at: None,
             last_cloud_sync_error: None,
         }
