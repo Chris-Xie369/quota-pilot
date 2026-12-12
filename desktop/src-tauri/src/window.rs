@@ -590,9 +590,10 @@ mod tests {
             width: 500,
             height: 360,
         };
+        let expected_min_y = if cfg!(target_os = "macos") { 4 } else { 8 };
         assert_eq!(
             compute_resized_popover_position(short_initial, 500, 520, short_wa),
-            (768, 8)
+            (768, expected_min_y)
         );
 
         let offset_wa = WorkAreaRect {
