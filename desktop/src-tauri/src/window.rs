@@ -25,27 +25,48 @@ pub fn normalize_shortcut_str(raw: &str) -> String {
             "option" | "opt" => "Alt".to_string(),
             "cmd" | "command" | "meta" | "win" => "Super".to_string(),
             "ctrl" | "control" => "Control".to_string(),
+            "cmdorctrl" | "commandorcontrol" => {
+                if cfg!(target_os = "macos") {
+                    "Super".to_string()
+                } else {
+                    "Control".to_string()
+                }
+            }
             _ => part.to_string(),
         })
         .collect::<Vec<_>>()
         .join("+")
 }
 
-pub fn register_hotkey<R: Runtime>(app: &AppHandle<R>, raw_hotkey: &str) -> Result<(), String> {
-    let gs = app.global_shortcut();
-    gs.unregister_all().map_err(|e| format!("注销旧快捷键失败: {}", e))?;
-
-    let trimmed = raw_hotkey.trim();
+pub fn parse_hotkey(raw: &str) -> Result<Shortcut, String> {
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(());
+        return Err("快捷键不能为空".to_string());
     }
-
+    if trimmed.split('+').any(|part| part.trim().is_empty()) {
+        return Err(format!("无效快捷键格式 \"{}\"", trimmed));
+    }
     let normalized = normalize_shortcut_str(trimmed);
-    let shortcut = Shortcut::from_str(&normalized)
-        .map_err(|e| format!("无效快捷键格式 \"{}\": {}", trimmed, e))?;
+    Shortcut::from_str(&normalized)
+        .map_err(|e| format!("无效快捷键格式 \"{}\": {}", trimmed, e))
+}
 
-    gs.register(shortcut)
-        .map_err(|e| format!("注册全局快捷键 \"{}\" 失败: {}", trimmed, e))?;
+pub fn register_hotkey<R: Runtime>(app: &AppHandle<R>, raw_hotkey: &str) -> Result<(), String> {
+    let trimmed = raw_hotkey.trim();
+    let shortcut = if trimmed.is_empty() {
+        None
+    } else {
+        Some(parse_hotkey(trimmed)?)
+    };
+
+    let gs = app.global_shortcut();
+    gs.unregister_all()
+        .map_err(|e| format!("注销旧快捷键失败: {}", e))?;
+
+    if let Some(shortcut) = shortcut {
+        gs.register(shortcut)
+            .map_err(|e| format!("注册全局快捷键 \"{}\" 失败: {}", trimmed, e))?;
+    }
     Ok(())
 }
 
@@ -69,10 +90,24 @@ pub fn position_popover<R: Runtime>(window: &WebviewWindow<R>, tray_rect: Option
     let win_w = win_size.width as i32;
     let win_h = win_size.height as i32;
 
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
+    let monitor = tray_rect
+        .as_ref()
+        .and_then(|rect| {
+            let monitors = window.available_monitors().ok()?;
+            let geometries: Vec<MonitorGeometry> = monitors
+                .iter()
+                .map(|m| MonitorGeometry {
+                    x: m.position().x,
+                    y: m.position().y,
+                    width: m.size().width as i32,
+                    height: m.size().height as i32,
+                    scale_factor: m.scale_factor(),
+                })
+                .collect();
+            select_monitor_index_for_rect(&geometries, rect)
+                .and_then(|idx| monitors.into_iter().nth(idx))
+        })
+        .or_else(|| window.current_monitor().ok().flatten())
         .or_else(|| window.primary_monitor().ok().flatten());
 
     let Some(monitor) = monitor else {
@@ -127,6 +162,15 @@ pub fn show_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
     if let Some(state) = app.try_state::<AppState>() {
         state.last_shown_ms.store(now_millis(), Ordering::Relaxed);
         state.last_blur_hidden_ms.store(0, Ordering::Relaxed);
+
+        let pinned = state.pinned.load(Ordering::Relaxed);
+        let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
+        let collector_status = state.collector.snapshot_state();
+        if let Ok(mut store) = state.store.lock() {
+            if let Ok(snap) = crate::build_snapshot(&mut store, &collector_status, pinned, syncing) {
+                crate::broadcast_snapshot(app, &store, &snap);
+            }
+        }
     }
     position_popover(&window, tray_rect);
     let _ = window.unminimize();
@@ -261,6 +305,48 @@ pub struct WindowRect {
     pub height: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonitorGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub scale_factor: f64,
+}
+
+impl MonitorGeometry {
+    pub fn contains_point(&self, px: i32, py: i32) -> bool {
+        px >= self.x
+            && px < self.x.saturating_add(self.width)
+            && py >= self.y
+            && py < self.y.saturating_add(self.height)
+    }
+}
+
+pub fn select_monitor_index_for_point(
+    monitors: &[MonitorGeometry],
+    px: i32,
+    py: i32,
+) -> Option<usize> {
+    monitors.iter().position(|m| m.contains_point(px, py))
+}
+
+pub fn select_monitor_index_for_rect(
+    monitors: &[MonitorGeometry],
+    rect: &Rect,
+) -> Option<usize> {
+    for (idx, m) in monitors.iter().enumerate() {
+        let r_pos = rect.position.to_physical::<i32>(m.scale_factor);
+        let r_size = rect.size.to_physical::<u32>(m.scale_factor);
+        let center_x = r_pos.x.saturating_add((r_size.width as i32) / 2);
+        let center_y = r_pos.y.saturating_add((r_size.height as i32) / 2);
+        if m.contains_point(center_x, center_y) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 pub fn should_suppress_tray_reshow(
     now_ms: u64,
     last_blur_hidden_ms: u64,
@@ -307,15 +393,109 @@ pub fn compute_resized_popover_position(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_resized_popover_position, normalize_shortcut_str, should_suppress_tray_reshow,
-        WindowRect, WorkAreaRect, TRAY_BLUR_DEBOUNCE_MS,
+        compute_resized_popover_position, normalize_shortcut_str, parse_hotkey,
+        select_monitor_index_for_point, select_monitor_index_for_rect, should_suppress_tray_reshow,
+        MonitorGeometry, WindowRect, WorkAreaRect, TRAY_BLUR_DEBOUNCE_MS,
     };
+    use tauri::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Rect, Size};
 
     #[test]
     fn test_normalize_shortcut_str() {
         assert_eq!(normalize_shortcut_str("Option+Q"), "Alt+Q");
         assert_eq!(normalize_shortcut_str("Cmd + Shift + Q"), "Super+Shift+Q");
         assert_eq!(normalize_shortcut_str("ctrl+alt+p"), "Control+alt+p");
+    }
+
+    #[test]
+    fn test_parse_hotkey_valid_and_invalid() {
+        assert!(parse_hotkey("Alt+Q").is_ok());
+        assert!(parse_hotkey("Option+Q").is_ok());
+        assert!(parse_hotkey("CmdOrCtrl+Shift+Q").is_ok());
+
+        assert!(parse_hotkey("NotAKey+++").is_err());
+        assert!(parse_hotkey("Ctrl+").is_err());
+        assert!(parse_hotkey("").is_err());
+        assert!(parse_hotkey("   ").is_err());
+    }
+
+    #[test]
+    fn test_select_monitor_for_point_and_rect_multi_monitor() {
+        let right_setup = [
+            MonitorGeometry {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+            },
+            MonitorGeometry {
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+            },
+        ];
+
+        assert_eq!(select_monitor_index_for_point(&right_setup, 1850, 1060), Some(0));
+        assert_eq!(select_monitor_index_for_point(&right_setup, 3750, 1060), Some(1));
+        assert_eq!(select_monitor_index_for_point(&right_setup, 5000, 1060), None);
+
+        let right_tray_rect = Rect {
+            position: Position::Physical(PhysicalPosition::new(3740, 1044)),
+            size: Size::Physical(PhysicalSize::new(32, 32)),
+        };
+        assert_eq!(select_monitor_index_for_rect(&right_setup, &right_tray_rect), Some(1));
+
+        // Negative left monitor (-1920..0) + primary (0..1920)
+        let left_setup = [
+            MonitorGeometry {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+            },
+            MonitorGeometry {
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+            },
+        ];
+        assert_eq!(select_monitor_index_for_point(&left_setup, -120, 1060), Some(1));
+        let left_tray_rect = Rect {
+            position: Position::Physical(PhysicalPosition::new(-160, 1044)),
+            size: Size::Physical(PhysicalSize::new(32, 32)),
+        };
+        assert_eq!(select_monitor_index_for_rect(&left_setup, &left_tray_rect), Some(1));
+
+        // Logical rect on HiDPI secondary monitor (scale 2.0, physical 1920..5760)
+        let hidpi_setup = [
+            MonitorGeometry {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_factor: 1.0,
+            },
+            MonitorGeometry {
+                x: 1920,
+                y: 0,
+                width: 3840,
+                height: 2160,
+                scale_factor: 2.0,
+            },
+        ];
+        let logical_tray_rect = Rect {
+            position: Position::Logical(LogicalPosition::new(2200.0, 1040.0)),
+            size: Size::Logical(LogicalSize::new(24.0, 24.0)),
+        };
+        assert_eq!(
+            select_monitor_index_for_rect(&hidpi_setup, &logical_tray_rect),
+            Some(1)
+        );
     }
 
     #[test]

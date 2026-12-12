@@ -281,21 +281,27 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [applySnapshot]);
 
-  // Hide unpinned popover on Escape when no drawer/detail panel is open
+  // Escape fallback: unpin if pinned, otherwise hide popover (only if HUD didn't consume Escape)
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (
-        !settingsOpenRef.current &&
-        !detailOpenRef.current &&
-        !pinnedRef.current
-      ) {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (settingsOpenRef.current || detailOpenRef.current) return;
+      if (pinnedRef.current) {
+        void setWindowPinned(false)
+          .then(applySnapshot)
+          .catch((err) => {
+            setNativeToast({
+              kind: "error",
+              text: err instanceof Error ? err.message : "取消置顶失败",
+            });
+          });
+      } else {
         void hidePopover();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [applySnapshot]);
 
   const recommendations = React.useMemo(
     () => computeRecommendations(snapshot.accounts, snapshot.settings, now),

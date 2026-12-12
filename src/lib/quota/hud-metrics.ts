@@ -12,6 +12,16 @@ export interface AccountRingMetrics {
   hasLiveData: boolean;
 }
 
+/**
+ * Determine whether a pool's current value came from a real/live source
+ * (either direct API/CDP/Hook sync or an automatic timer reset of a live pool).
+ */
+export function isRealPoolSource(
+  pool: Pick<QuotaPoolDto, "lastUpdatedBy">,
+): boolean {
+  return pool.lastUpdatedBy === "api" || pool.lastUpdatedBy === "auto_reset";
+}
+
 function isWeeklyPool(pool: QuotaPoolDto): boolean {
   if (pool.category === "credits" || pool.category === "cloud_credit") {
     return false;
@@ -87,15 +97,15 @@ export function computeAccountRingMetrics(
     };
   }
 
-  const apiPools = enabledPools.filter((pool) => pool.lastUpdatedBy === "api");
-  const hasLiveData = apiPools.length > 0;
+  const realPools = enabledPools.filter((pool) => isRealPoolSource(pool));
+  const hasLiveData = realPools.length > 0;
 
-  // Prefer live API-synced 7d/5h pools so un-synced template defaults do not skew HUD telemetry.
-  const apiRingCandidates = apiPools.filter(
+  // Prefer live API-synced or auto-reset 7d/5h pools so un-synced template defaults do not skew HUD telemetry.
+  const realRingCandidates = realPools.filter(
     (pool) => isWeeklyPool(pool) || isShortWindowPool(pool),
   );
   const ringSourcePools =
-    apiRingCandidates.length > 0 ? apiRingCandidates : enabledPools;
+    realRingCandidates.length > 0 ? realRingCandidates : enabledPools;
 
   const weeklyPcts = ringSourcePools
     .filter(isWeeklyPool)
@@ -155,21 +165,13 @@ export function resolveAccountCreditsPool(
     enabled.find(pred) ?? null;
 
   return (
-    byPredicate(
-      (p) => p.poolKey === "ai_credits" && p.lastUpdatedBy === "api",
-    ) ??
-    byPredicate(
-      (p) => p.poolKey === "ag_ai_credits" && p.lastUpdatedBy === "api",
-    ) ??
+    byPredicate((p) => p.poolKey === "ai_credits" && isRealPoolSource(p)) ??
+    byPredicate((p) => p.poolKey === "ag_ai_credits" && isRealPoolSource(p)) ??
     byPredicate((p) => p.poolKey === "ag_ai_credits") ??
-    byPredicate(
-      (p) => p.poolKey === "flow_credits" && p.lastUpdatedBy === "api",
-    ) ??
+    byPredicate((p) => p.poolKey === "flow_credits" && isRealPoolSource(p)) ??
     byPredicate((p) => p.poolKey === "ai_credits") ??
     byPredicate((p) => p.poolKey === "flow_credits") ??
-    byPredicate(
-      (p) => p.category === "credits" && p.lastUpdatedBy === "api",
-    ) ??
+    byPredicate((p) => p.category === "credits" && isRealPoolSource(p)) ??
     byPredicate((p) => p.category === "credits")
   );
 }
@@ -182,12 +184,10 @@ export function resolveAccountCloudPool(
 ): QuotaPoolDto | null {
   const enabled = pools.filter((pool) => pool.enabled);
   return (
-    enabled.find(
-      (p) => p.poolKey === "cloud_credit" && p.lastUpdatedBy === "api",
-    ) ??
+    enabled.find((p) => p.poolKey === "cloud_credit" && isRealPoolSource(p)) ??
     enabled.find((p) => p.poolKey === "cloud_credit") ??
     enabled.find(
-      (p) => p.category === "cloud_credit" && p.lastUpdatedBy === "api",
+      (p) => p.category === "cloud_credit" && isRealPoolSource(p),
     ) ??
     enabled.find((p) => p.category === "cloud_credit") ??
     null

@@ -1,4 +1,4 @@
-import type { AccountRingMetrics } from "@/lib/quota/hud-metrics";
+import { isRealPoolSource, type AccountRingMetrics } from "@/lib/quota/hud-metrics";
 import { comparePoolDisplayOrder } from "@/lib/quota/pace";
 import { formatCurrency, getDaysUntilBilling } from "@/lib/utils";
 import type {
@@ -215,7 +215,7 @@ export function filterAccountPoolsForHudTab(
   const telemetryPools = enabled.filter(
     (pool) =>
       !isBenefitPool(pool) &&
-      (pool.layer === "core" || pool.lastUpdatedBy === "api"),
+      (pool.layer === "core" || isRealPoolSource(pool)),
   );
 
   const filtered = telemetryPools.filter((pool) => {
@@ -379,7 +379,7 @@ export function isHudPoolLive(
   account: Pick<AccountDto, "id" | "accountKey" | "emailHint" | "syncStatus">,
   bridgeStatus?: Pick<DesktopBridgeStatus, "agyActiveEmail" | "agyBoundAccountId">,
 ): boolean {
-  if (pool.lastUpdatedBy !== "api") {
+  if (!isRealPoolSource(pool)) {
     return false;
   }
   if (pool.category === "antigravity") {

@@ -140,30 +140,75 @@ export function RadarTelemetryHud({
     }
   }, [data.accounts, filter, selectedDetail]);
 
+  const isBindPickerVisible = Boolean(
+    bindPickerOpen &&
+      bridgeStatus?.hasPendingAgySnapshot &&
+      adapter.onBindPendingAgy,
+  );
+
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (settingsOpen) {
+        e.preventDefault();
+        e.stopPropagation();
         setSettingsOpen(false);
-      } else if (bindPickerOpen) {
+      } else if (isBindPickerVisible) {
+        e.preventDefault();
+        e.stopPropagation();
         setBindPickerOpen(false);
       } else if (selectedDetail) {
+        e.preventDefault();
+        e.stopPropagation();
         setSelectedDetail(null);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [settingsOpen, bindPickerOpen, selectedDetail]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [settingsOpen, isBindPickerVisible, selectedDetail]);
 
   const showToast = React.useCallback((kind: "info" | "error", text: string) => {
     setToast({ kind, text });
   }, []);
 
+  const copyTextWithFallback = React.useCallback(async (value: string): Promise<boolean> => {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch {
+        // Fall through to legacy textarea copy
+      }
+    }
+    if (typeof document === "undefined") {
+      return false;
+    }
+    const textarea = document.createElement("textarea");
+    textarea.value = value;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-9999px";
+    textarea.style.left = "-9999px";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    try {
+      textarea.focus();
+      textarea.select();
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }, []);
+
   const handleCopyEmail = React.useCallback(
     async (value: string, account?: AccountDto) => {
       try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(value);
+        const copied = await copyTextWithFallback(value);
+        if (!copied) {
+          showToast("error", "复制失败，请手动复制");
+          return;
         }
         if (account && adapter.onCopyEmail) {
           await adapter.onCopyEmail(value, account);
@@ -173,7 +218,7 @@ export function RadarTelemetryHud({
         showToast("error", "复制失败，请手动复制");
       }
     },
-    [adapter, showToast],
+    [adapter, copyTextWithFallback, showToast],
   );
 
   const handleSelectPool = React.useCallback(
@@ -418,9 +463,7 @@ export function RadarTelemetryHud({
       </main>
 
       {/* Inline Pending AGY Snapshot Quick-Bind Picker */}
-      {bindPickerOpen &&
-      bridgeStatus?.hasPendingAgySnapshot &&
-      adapter.onBindPendingAgy ? (
+      {isBindPickerVisible ? (
         <div
           className="shrink-0 border-t px-3 py-2 text-[12px]"
           style={{
@@ -431,7 +474,7 @@ export function RadarTelemetryHud({
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span className="font-semibold text-[var(--qp-text)]">
               选择接收本次 Antigravity 快照的账号
-              {bridgeStatus.pendingAgySummary
+              {bridgeStatus?.pendingAgySummary
                 ? `（${bridgeStatus.pendingAgySummary}）`
                 : ""}
             </span>

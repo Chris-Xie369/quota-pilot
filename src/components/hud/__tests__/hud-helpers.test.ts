@@ -179,6 +179,31 @@ describe("filterAccountPoolsForHudTab", () => {
     expect(filterAccountPoolsForHudTab(geminiOnly, "agy")).toEqual([]);
     expect(filterAccountPoolsForHudTab([], "all")).toEqual([]);
   });
+
+  it("includes optional telemetry pools updated by auto_reset as real pools", () => {
+    const pools = [
+      makePool({
+        id: "p-opt-reset",
+        category: "gemini",
+        layer: "optional",
+        poolKey: "gemini_pro_optional",
+        name: "Gemini Optional",
+        lastUpdatedBy: "auto_reset",
+      }),
+      makePool({
+        id: "p-opt-manual",
+        category: "gemini",
+        layer: "optional",
+        poolKey: "gemini_manual_optional",
+        name: "Gemini Manual",
+        lastUpdatedBy: "manual",
+      }),
+    ];
+
+    expect(filterAccountPoolsForHudTab(pools, "all").map((p) => p.id)).toEqual([
+      "p-opt-reset",
+    ]);
+  });
 });
 
 describe("formatBillingSummary", () => {
@@ -480,6 +505,32 @@ describe("isAccountAgyLive & isHudPoolLive", () => {
     expect(isHudPoolLive(gemPool, staleAccount, {})).toBe(false);
     expect(isHudPoolLive(gemPool, boundNeedsLogin, {})).toBe(false);
     expect(isHudPoolLive(manualGemPool, boundSynced, {})).toBe(false);
+
+    // auto_reset pools count as live when the underlying account/session is live
+    const autoResetGemPool = makePool({
+      category: "gemini",
+      poolKey: "gemini_web",
+      lastUpdatedBy: "auto_reset",
+    });
+    const autoResetAgPool = makePool({
+      category: "antigravity",
+      poolKey: "ag_gemini",
+      lastUpdatedBy: "auto_reset",
+    });
+    expect(isHudPoolLive(autoResetGemPool, boundSynced, {})).toBe(true);
+    expect(isHudPoolLive(autoResetGemPool, staleAccount, {})).toBe(false);
+    expect(
+      isHudPoolLive(autoResetAgPool, boundSynced, {
+        agyActiveEmail: null,
+        agyBoundAccountId: "acc-bound",
+      }),
+    ).toBe(true);
+    expect(
+      isHudPoolLive(autoResetAgPool, boundSynced, {
+        agyActiveEmail: "other@gmail.com",
+        agyBoundAccountId: "acc-bound",
+      }),
+    ).toBe(false);
   });
 });
 

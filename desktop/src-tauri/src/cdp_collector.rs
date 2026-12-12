@@ -1237,8 +1237,23 @@ impl CdpClient {
             .unwrap_or(json!(false));
 
         if ready.as_bool() != Some(true) {
-            self.evaluate_json(PARSERS_BUNDLE_JS, Duration::from_secs(4), runtime, job_id)
+            let inject_expr = format!("{}\n;true;", PARSERS_BUNDLE_JS);
+            let res = self
+                .call(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression": inject_expr,
+                        "returnByValue": false,
+                        "awaitPromise": false,
+                    }),
+                    Duration::from_secs(4),
+                    runtime,
+                    job_id,
+                )
                 .await?;
+            if let Some(exc) = res.get("exceptionDetails") {
+                bail!("注入解析器脚本异常: {}", exc);
+            }
         }
 
         let expr = format!(

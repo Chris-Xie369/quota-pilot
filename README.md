@@ -10,7 +10,7 @@
 - **Local-First + 异步云端同步架构**：
   - 所有账号状态、手动校准与冷却倒计时均毫秒级写入本地持久化存储（Windows：`%LOCALAPPDATA%\QuotaPilot\`，macOS：`~/Library/Application Support/QuotaPilot/`，支持通过 `QUOTAPILOT_DATA_DIR` 环境变量覆盖），断网也能秒开与校准。
   - 在设置抽屉填入云端 `Server URL` 与 `X-API-Key` 后，本地变更将自动以 **3 秒防抖异步推送** 至 `/api/v1/quota/sync`（`snapshot_sync`），支持首启自动拉取云端快照及手动立即推送/拉取，Web 与手机端通过 Vercel 域名即可无缝同步查看。
-- **Rust 原生 CDP 并行采集**：直接复用本机 Chrome Profile 会话通过 Chrome DevTools Protocol 并行采集 Google One、Google Flow Credits、Gemini 网页端与可选 Cloud Billing 状态，无需安装额外运行时。
+- **Rust 原生 CDP 并行采集**：直接复用本机 Chrome Profile 会话通过 Chrome DevTools Protocol 并行采集 Google One、Google AI Credits（`https://one.google.com/ai/credits`）、Gemini 网页端与可选 Cloud Billing 状态，无需安装额外运行时。
 - **Antigravity 官方 Hook 零点击桥接**：在桌面端设置抽屉一键安装 Antigravity 官方 `statusLine` / `Stop` Hook 桥接；触发后通过 `--report-agy-statusline` 与 `--report-agy-stop` CLI 快速路径毫秒级写入 `agy-inbox.json` 并由原生文件监听实时更新 HUD（支持账号邮箱绑定与旧版 Hook 路径冲突提醒）。
 - **隐私与零真实邮箱约束**：本仓库代码、测试夹具与文档均仅使用匿名占位邮箱（如 `alpha@gmail.com`、`dev@gmail.com`、`studio@gmail.com`），绝不硬编码或提交任何真实个人邮箱或 `.env` 密钥。
 

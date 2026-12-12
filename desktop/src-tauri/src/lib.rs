@@ -113,7 +113,11 @@ pub(crate) fn build_snapshot(
     })
 }
 
-pub(crate) fn broadcast_snapshot(app: &AppHandle, store: &AppStore, snapshot: &HudBridgeSnapshot) {
+pub(crate) fn broadcast_snapshot<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    store: &AppStore,
+    snapshot: &HudBridgeSnapshot,
+) {
     tray::update_tray_status(app, &store.state, &store.config);
     let _ = app.emit("qp://state-updated", snapshot);
 }
@@ -144,6 +148,12 @@ fn update_desktop_config(
     state: State<'_, AppState>,
     patch: DesktopConfigPatch,
 ) -> Result<HudBridgeSnapshot, String> {
+    if let Some(ref raw) = patch.hotkey {
+        if !raw.trim().is_empty() {
+            window::parse_hotkey(raw)?;
+        }
+    }
+
     let prev_hotkey;
     let prev_autostart;
     let prev_cloud_url;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeAccountRingMetrics,
+  isRealPoolSource,
   resolveAccountCloudPool,
   resolveAccountCreditsPool,
 } from "@/lib/quota/hud-metrics";
@@ -272,6 +273,82 @@ describe("computeAccountRingMetrics", () => {
     expect(expiringCoreWarning.bottleneckPct).toBe(90);
     expect(expiringCoreWarning.severity).toBe("warning");
   });
+
+  it("treats auto_reset pools as real/live sources in mixed and all-auto_reset accounts", () => {
+    expect(isRealPoolSource({ lastUpdatedBy: "api" })).toBe(true);
+    expect(isRealPoolSource({ lastUpdatedBy: "auto_reset" })).toBe(true);
+    expect(isRealPoolSource({ lastUpdatedBy: "manual" })).toBe(false);
+
+    // Mixed 5h auto_reset (100%) + 7d api (40%) must keep 5h at 100% rather than falling back to 40%
+    const mixed = computeAccountRingMetrics(
+      makeAccount([
+        makePool({
+          id: "w1",
+          poolKey: "gemini_weekly",
+          category: "gemini",
+          windowHours: 168,
+          cooldownHours: 168,
+          windowLabel: "7d",
+          percentage: 40,
+          lastUpdatedBy: "api",
+        }),
+        makePool({
+          id: "s1",
+          poolKey: "gemini_web",
+          category: "gemini",
+          windowHours: 5,
+          cooldownHours: 5,
+          windowLabel: "5h",
+          percentage: 100,
+          lastUpdatedBy: "auto_reset",
+        }),
+      ]),
+      NOW,
+    );
+
+    expect(mixed).toEqual({
+      outerWeeklyPct: 40,
+      innerShortPct: 100,
+      bottleneckPct: 40,
+      severity: "healthy",
+      hasLiveData: true,
+    });
+
+    // Idle account whose pools all auto-reset must retain hasLiveData = true
+    const allAutoReset = computeAccountRingMetrics(
+      makeAccount([
+        makePool({
+          id: "w1",
+          poolKey: "ag_gemini_weekly",
+          category: "antigravity",
+          windowHours: 168,
+          cooldownHours: 168,
+          windowLabel: "7d",
+          percentage: 100,
+          lastUpdatedBy: "auto_reset",
+        }),
+        makePool({
+          id: "s1",
+          poolKey: "ag_gemini",
+          category: "antigravity",
+          windowHours: 5,
+          cooldownHours: 5,
+          windowLabel: "5h",
+          percentage: 100,
+          lastUpdatedBy: "auto_reset",
+        }),
+      ]),
+      NOW,
+    );
+
+    expect(allAutoReset).toEqual({
+      outerWeeklyPct: 100,
+      innerShortPct: 100,
+      bottleneckPct: 100,
+      severity: "healthy",
+      hasLiveData: true,
+    });
+  });
 });
 
 describe("resolveAccountCreditsPool & resolveAccountCloudPool", () => {
@@ -328,9 +405,31 @@ describe("resolveAccountCreditsPool & resolveAccountCloudPool", () => {
     expect(resolveAccountCreditsPool([flowManual, flowApi])?.id).toBe("flow-api");
     expect(resolveAccountCreditsPool([flowManual])?.id).toBe("flow-manual");
     expect(resolveAccountCreditsPool([])).toBeNull();
+
+    // Auto-reset ai_credits must retain top priority over manual ag_ai_credits / flow_credits
+    const aiCreditsAutoReset = makePool({
+      id: "ai-auto-reset",
+      poolKey: "ai_credits",
+      category: "credits",
+      mode: "numeric",
+      remainingValue: 1000,
+      lastUpdatedBy: "auto_reset",
+    });
+    const agCreditsManual = makePool({
+      id: "ag-manual",
+      poolKey: "ag_ai_credits",
+      category: "credits",
+      mode: "numeric",
+      remainingValue: 250,
+      lastUpdatedBy: "manual",
+    });
+    expect(
+      resolveAccountCreditsPool([flowManual, agCreditsManual, aiCreditsAutoReset])
+        ?.id,
+    ).toBe("ai-auto-reset");
   });
 
-  it("resolves enabled cloud_credit pool cleanly", () => {
+  it("resolves enabled cloud_credit pool cleanly including auto_reset priority", () => {
     const disabledCloud = makePool({
       id: "cloud-disabled",
       poolKey: "cloud_credit",
@@ -348,10 +447,21 @@ describe("resolveAccountCreditsPool & resolveAccountCloudPool", () => {
       remainingValue: 10,
       lastUpdatedBy: "manual",
     });
+    const cloudAutoReset = makePool({
+      id: "cloud-auto-reset",
+      poolKey: "cloud_credit",
+      category: "cloud_credit",
+      mode: "numeric",
+      remainingValue: 10,
+      lastUpdatedBy: "auto_reset",
+    });
 
     expect(resolveAccountCloudPool([disabledCloud])).toBeNull();
     expect(resolveAccountCloudPool([disabledCloud, cloudManual])?.id).toBe(
       "cloud-manual",
     );
+    expect(
+      resolveAccountCloudPool([cloudManual, cloudAutoReset])?.id,
+    ).toBe("cloud-auto-reset");
   });
 });

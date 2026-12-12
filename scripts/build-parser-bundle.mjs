@@ -19,7 +19,7 @@ await build({
   minify: true,
   outfile,
   footer: {
-    js: "globalThis.__QP_PARSERS__=__QP_PARSERS__;",
+    js: "globalThis.__QP_PARSERS__=__QP_PARSERS__;true;",
   },
 });
 

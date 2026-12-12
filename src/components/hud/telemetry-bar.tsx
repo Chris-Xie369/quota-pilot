@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { Flame, Sparkles } from "lucide-react";
+import { isRealPoolSource } from "@/lib/quota/hud-metrics";
 import { computePaceInfo } from "@/lib/quota/pace";
 import { cn, formatCompactCountdown } from "@/lib/utils";
 import type { QuotaPoolDto } from "@/types/quota";
@@ -55,7 +56,7 @@ export function TelemetryBar({
 }: TelemetryBarProps) {
   const pace = computePaceInfo(pool, now);
   const compactCountdown = formatCompactCountdown(pool.nextResetAt, now);
-  const isManualOnly = pool.lastUpdatedBy !== "api";
+  const isManualOnly = !isRealPoolSource(pool);
   const isSnapshot = isManualOnly || !accountLive;
   const weekly = isWeeklyPool(pool);
   const isWeb = mode === "web";
@@ -92,7 +93,9 @@ export function TelemetryBar({
         : "快照"
       : compactCountdown
         ? `↻${compactCountdown}`
-        : "—";
+        : pool.lastUpdatedBy === "auto_reset"
+          ? "已复位"
+          : "—";
 
   return (
     <button
@@ -178,7 +181,7 @@ export function TelemetryBar({
         <span
           className={cn(
             "min-w-[50px] whitespace-nowrap text-right text-[11px]",
-            isSnapshot || !compactCountdown
+            isSnapshot || (!compactCountdown && pool.lastUpdatedBy !== "auto_reset")
               ? "text-[var(--qp-text-muted)]"
               : "text-[var(--qp-text-secondary)]",
           )}

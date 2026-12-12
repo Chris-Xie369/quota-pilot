@@ -99,6 +99,16 @@ struct CloudErrorBody {
     error: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct CloudPushResponse {
+    #[serde(default)]
+    ok: Option<bool>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
 pub struct ResetInFlightOnDrop(pub Arc<AtomicBool>);
 
 impl Drop for ResetInFlightOnDrop {
@@ -511,6 +521,26 @@ pub async fn execute_push_http(
     let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         return Err(extract_http_error(status, &body));
+    }
+
+    let parsed: CloudPushResponse = serde_json::from_str(&body).map_err(|e| {
+        if body.trim_start().starts_with('<') {
+            "云端返回了 HTML 页面而非同步 API 响应（请检查同步地址或关闭部署保护）".to_string()
+        } else {
+            truncate_text(&format!("云端推送响应解析失败（非预期 JSON）: {}", e), 200)
+        }
+    })?;
+
+    if parsed.ok != Some(true) {
+        let server_msg = parsed
+            .error
+            .or(parsed.message)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        return Err(match server_msg {
+            Some(msg) => truncate_text(&msg, 200),
+            None => "云端同步响应异常（未返回 ok: true）".to_string(),
+        });
     }
 
     Ok(())
@@ -1155,6 +1185,79 @@ mod tests {
             .await
             .unwrap_err();
         assert!(unauth_err.contains("X-API-Key"));
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_execute_push_http_validates_json_ok_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let responses: Vec<(&'static str, &'static str)> = vec![
+            ("text/html; charset=utf-8", "<html><body>Sign in</body></html>"),
+            ("application/json", r#"{"ok":false,"error":"SYNC_REJECTED"}"#),
+            ("application/json", r#"{"mode":"snapshot_sync"}"#),
+            ("application/json", r#"{"ok":true}"#),
+        ];
+
+        let server = tokio::spawn(async move {
+            for (content_type, body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = socket.read(&mut buf).await.unwrap();
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    content_type,
+                    body.len(),
+                    body
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let endpoint = format!("http://{}/api/v1/quota/sync", addr);
+        let payload = build_snapshot_sync_payload(&LocalState::default(), false);
+
+        // 1. 200 OK HTML (e.g., Vercel SSO / Deployment Protection) must fail
+        let html_err = execute_push_http(&client, &endpoint, "secret-123", &payload)
+            .await
+            .unwrap_err();
+        assert!(
+            html_err.contains("HTML") || html_err.contains("解析"),
+            "unexpected html error message: {}",
+            html_err
+        );
+
+        // 2. 200 OK JSON with ok=false must fail with server error message
+        let false_err = execute_push_http(&client, &endpoint, "secret-123", &payload)
+            .await
+            .unwrap_err();
+        assert!(
+            false_err.contains("SYNC_REJECTED"),
+            "unexpected ok=false error message: {}",
+            false_err
+        );
+
+        // 3. 200 OK JSON missing ok:true must fail
+        let missing_ok_err = execute_push_http(&client, &endpoint, "secret-123", &payload)
+            .await
+            .unwrap_err();
+        assert!(
+            missing_ok_err.contains("ok: true") || missing_ok_err.contains("异常"),
+            "unexpected missing-ok error message: {}",
+            missing_ok_err
+        );
+
+        // 4. 200 OK JSON with {"ok":true} must succeed
+        execute_push_http(&client, &endpoint, "secret-123", &payload)
+            .await
+            .unwrap();
 
         server.await.unwrap();
     }

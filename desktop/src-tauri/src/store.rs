@@ -994,17 +994,17 @@ impl AppStore {
     }
 
     pub fn export_backup_json(&mut self, now: DateTime<Utc>) -> Result<String> {
-        apply_due_resets(&mut self.state, now);
+        let state = self.read_state_with_resets(now)?;
 
         let payload = serde_json::json!({
             "schemaVersion": 2,
             "exportedAt": now.to_rfc3339(),
             "settings": {
-                "defaultResetAlertDays": self.state.settings.default_reset_alert_days,
-                "billingAlertDays": self.state.settings.billing_alert_days,
-                "expiringSoonHours": self.state.settings.expiring_soon_hours,
+                "defaultResetAlertDays": state.settings.default_reset_alert_days,
+                "billingAlertDays": state.settings.billing_alert_days,
+                "expiringSoonHours": state.settings.expiring_soon_hours,
             },
-            "accounts": self.state.accounts,
+            "accounts": state.accounts,
         });
         Ok(serde_json::to_string_pretty(&payload)?)
     }
@@ -1929,5 +1929,28 @@ mod tests {
         assert!(store.list_orphan_profile_ids().contains(&other_id.to_string()));
         assert!(!store.list_orphan_profile_ids().contains(&acc_id.to_string()));
         assert!(other_profile.exists());
+    }
+
+    #[test]
+    fn test_export_backup_json_persists_due_resets_atomically() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let mut due_pool = sample_pool("p1", "a1", "ag_gemini", "status", "rolling_cooldown", "api");
+        due_pool.next_reset_at = Some("2026-06-01T10:00:00Z".to_string());
+        store
+            .state
+            .accounts
+            .push(sample_account("a1", vec![due_pool]));
+        store.save_atomic().unwrap();
+
+        let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
+        let backup_json = store.export_backup_json(now).unwrap();
+        assert!(backup_json.contains("\"auto_reset\""));
+
+        // Re-reading raw state.json directly from disk must show the due reset was persisted
+        let raw_on_disk = std::fs::read_to_string(dir.path().join("state.json")).unwrap();
+        let persisted: LocalState = serde_json::from_str(&raw_on_disk).unwrap();
+        assert_eq!(persisted.accounts[0].pools[0].percentage, Some(100.0));
+        assert_eq!(persisted.accounts[0].pools[0].last_updated_by, "auto_reset");
     }
 }
