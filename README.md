@@ -27,12 +27,18 @@ pnpm --dir desktop install
 pnpm --dir desktop tauri dev
 
 # 4. 构建生产桌面端安装包
-#    - Windows 产物：.msi (bundle/msi/) 与 NSIS 安装程序 .exe (bundle/nsis/)
-#    - macOS 产物：.app 与磁盘映像 .dmg (bundle/dmg/；通用二进制可加 --target universal-apple-darwin)
+#    - 默认产物位于 desktop/src-tauri/target/release/bundle/：
+#      - Windows：.msi (msi/) 与 NSIS 安装程序 .exe (nsis/)
+#      - macOS：.app 与磁盘映像 .dmg (dmg/)
+#    - macOS 通用二进制可加 --target universal-apple-darwin，
+#      .dmg 产物位于 desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/
 pnpm --dir desktop tauri build
+
+#    - Windows 受限网络回退（若下载 GitHub WiX Toolset wix314-binaries.zip 超时，仅打包 NSIS .exe）：
+pnpm --dir desktop tauri build --bundles nsis
 ```
 
-- **Windows 安装**：运行构建产物中的 `.msi` 或 `.exe` 安装程序即可使用，启动后常驻系统托盘，按 `Alt+Q` 呼出/收起面板。
+- **Windows 安装与本地打包说明**：运行构建产物中的 `.msi` 或 `.exe` 安装程序即可使用，启动后常驻系统托盘，按 `Alt+Q` 呼出/收起面板。若本机受限网络下载 GitHub WiX Toolset（`wix314-binaries.zip`）超时，可使用 `pnpm --dir desktop tauri build --bundles nsis` 仅生成 NSIS `.exe` 安装包；若本地仍需打包 `.msi`，可提前预置 WiX 3.14 到 `%LOCALAPPDATA%\tauri\WixTools314`（GitHub Actions `windows-latest` 会同时构建 `.msi` 与 NSIS `.exe`）。
 - **macOS 安装**：打开 `.dmg` 并将 `QuotaPilot.app` 拖入「应用程序」，启动后常驻顶部菜单栏，按 `Option+Q` 呼出/收起面板。
 - **跨平台自动发布 CI**：仓库内置 [`.github/workflows/desktop-release.yml`](./.github/workflows/desktop-release.yml)，推送 `v*` 标签或手动触发 `workflow_dispatch` 时自动在 `windows-latest` 与 `macos-latest`（`universal-apple-darwin`）完成测试并上传 `.msi`、`.exe`、`.dmg` 安装包。
 
@@ -215,4 +221,5 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/v1/quota/sync" `
 - `pnpm build`：执行 `prisma generate && next build` 生产构建校验
 - `pnpm --dir desktop exec tsc --noEmit` & `pnpm --dir desktop build`：桌面端前端类型检查与 Vite 构建
 - `cargo test --manifest-path desktop/src-tauri/Cargo.toml`：运行桌面端 Rust 后端单元测试
-- `pnpm --dir desktop tauri build`：构建本机生产桌面端可执行文件与安装包（`.msi` / `.exe` / `.dmg`）
+- `pnpm --dir desktop tauri build`：构建本机生产桌面端可执行文件与安装包（默认输出至 `desktop/src-tauri/target/release/bundle/`，含 `.msi` / `.exe` / `.dmg`；macOS 加 `--target universal-apple-darwin` 时 `.dmg` 输出至 `desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/`）
+- `pnpm --dir desktop tauri build --bundles nsis`：Windows 受限网络本地打包回退命令（跳过 `wix314-binaries.zip` 下载，仅构建 NSIS `.exe`；本地需 `.msi` 时可先预置 `%LOCALAPPDATA%\tauri\WixTools314`，GitHub Actions `windows-latest` 会同时构建 `.msi` 与 `.exe`）
