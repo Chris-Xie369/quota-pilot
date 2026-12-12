@@ -1,8 +1,44 @@
 # QuotaPilot（额度领航）
 
-纯个人自用（单用户）的跨设备 Google AI 多账号权益与用量总控台（Next.js App Router + TypeScript + Prisma + Tailwind CSS）。
+纯个人自用（单用户）的跨设备 Google AI 多账号权益与用量总控台（Next.js App Router + TypeScript + Prisma + Tailwind CSS + Tauri v2 桌面端）。
 
-## 本机一键登录与真实数据自动同步（推荐）
+## 桌面端 Radar Telemetry HUD（推荐，Windows / macOS）
+
+独立封装的原生轻量托盘/菜单栏弹出窗（**Radar Telemetry HUD · 双环领航舱**），打包后**零 Node.js 与 Playwright 运行时依赖**：
+
+- **全局热键呼出**：Windows 使用 `Alt+Q`，macOS 使用 `Option+Q`（可在设置抽屉自定义热键、开机自启与托盘剩余显示）；支持暗夜驾驶舱 / 极简浅色 / 跟随系统主题及窗口置顶（Pin）。
+- **Local-First + 异步云端同步架构**：
+  - 所有账号状态、手动校准与冷却倒计时均毫秒级写入本地持久化存储（Windows：`%LOCALAPPDATA%\QuotaPilot\`，macOS：`~/Library/Application Support/QuotaPilot/`，支持通过 `QUOTAPILOT_DATA_DIR` 环境变量覆盖），断网也能秒开与校准。
+  - 在设置抽屉填入云端 `Server URL` 与 `X-API-Key` 后，本地变更将自动以 **3 秒防抖异步推送** 至 `/api/v1/quota/sync`（`snapshot_sync`），支持首启自动拉取云端快照及手动立即推送/拉取，Web 与手机端通过 Vercel 域名即可无缝同步查看。
+- **Rust 原生 CDP 并行采集**：直接复用本机 Chrome Profile 会话通过 Chrome DevTools Protocol 并行采集 Google One、Google Flow Credits、Gemini 网页端与可选 Cloud Billing 状态，无需安装额外运行时。
+- **Antigravity 官方 Hook 零点击桥接**：在桌面端设置抽屉一键安装 Antigravity 官方 `statusLine` / `Stop` Hook 桥接；触发后通过 `--report-agy-statusline` 与 `--report-agy-stop` CLI 快速路径毫秒级写入 `agy-inbox.json` 并由原生文件监听实时更新 HUD（支持账号邮箱绑定与旧版 Hook 路径冲突提醒）。
+- **隐私与零真实邮箱约束**：本仓库代码、测试夹具与文档均仅使用匿名占位邮箱（如 `alpha@gmail.com`、`dev@gmail.com`、`studio@gmail.com`），绝不硬编码或提交任何真实个人邮箱或 `.env` 密钥。
+
+### 桌面端本地构建与打包（Windows & macOS）
+
+```bash
+# 1. 构建共享解析器资源包 (生成 desktop/src-tauri/resources/parsers-bundle.js)
+pnpm build:parsers
+
+# 2. 安装桌面端前端依赖并校验（如需重新生成图标可执行 pnpm generate:icons）
+pnpm --dir desktop install
+
+# 3. 本地开发模式启动桌面端
+pnpm --dir desktop tauri dev
+
+# 4. 构建生产桌面端安装包
+#    - Windows 产物：.msi (bundle/msi/) 与 NSIS 安装程序 .exe (bundle/nsis/)
+#    - macOS 产物：.app 与磁盘映像 .dmg (bundle/dmg/；通用二进制可加 --target universal-apple-darwin)
+pnpm --dir desktop tauri build
+```
+
+- **Windows 安装**：运行构建产物中的 `.msi` 或 `.exe` 安装程序即可使用，启动后常驻系统托盘，按 `Alt+Q` 呼出/收起面板。
+- **macOS 安装**：打开 `.dmg` 并将 `QuotaPilot.app` 拖入「应用程序」，启动后常驻顶部菜单栏，按 `Option+Q` 呼出/收起面板。
+- **跨平台自动发布 CI**：仓库内置 [`.github/workflows/desktop-release.yml`](./.github/workflows/desktop-release.yml)，推送 `v*` 标签或手动触发 `workflow_dispatch` 时自动在 `windows-latest` 与 `macos-latest`（`universal-apple-darwin`）完成测试并上传 `.msi`、`.exe`、`.dmg` 安装包。
+
+---
+
+## Web 本机一键登录与自动同步
 
 无需安装 Chrome 扩展、无需配置密钥或手填邮箱，使用体验对齐 CC Switch：
 
@@ -112,7 +148,7 @@ pnpm db:push
 - `GET /api/v1/quota/sync`：拉取云端完整账号与额度池快照（返回 `{ ok, serverTime, settings, accounts }`，含 `billingProvider` 等订阅字段，读取前自动执行到期复位）。
 - `POST /api/v1/quota/sync`：支持 `single`（单池兼容）、`batch`（单账号批量 upsert，支持 `account.billingProvider`）与 `snapshot_sync`（桌面端全量快照同步，支持 `pruneMissingPools` / `pruneMissingAccounts` / `confirmEmptyPrune` 防误删保护）。
 
-> 若从旧版本升级数据库结构（新增 `Account.billingProvider` 字段），切换或更新数据库后请执行 `pnpm db:generate && pnpm db:push`。
+> **数据库迁移说明（`Account.billingProvider`）**：若从旧版本升级数据库结构（新增 `Account.billingProvider` 字段，用于区分 Google 直付 / Apple / Google Play 代扣），更新代码或切换数据库后请务必执行 `pnpm db:generate && pnpm db:push`。
 
 **Bash / macOS / Linux (`curl`)：**
 
@@ -152,7 +188,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/v1/quota/sync" `
 2. 填写：
    - **Server URL**：本地开发填 `http://localhost:3000`，线上填 `https://quota-pilot.vercel.app`
    - **X-API-Key**：`.env`（或 Vercel 环境变量）中的 `SYNC_API_KEY`
-   - **绑定 Google 邮箱 (`accountKey`)**：当前 Chrome Profile 登录的 Google 账号邮箱（如 `work@gmail.com`）
+   - **绑定 Google 邮箱 (`accountKey`)**：当前 Chrome Profile 登录的 Google 账号邮箱（如 `alpha@gmail.com`）
 3. 点击 **「测试连接」** 确认返回成功，再点 **「保存配置」**。
 
 ### 3. 采集与同步方式（零后台打扰）
@@ -172,6 +208,11 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/v1/quota/sync" `
 
 ## 常用开发与验证命令
 
-- `pnpm dev`：启动本地开发服务器
+- `pnpm dev`：启动 Web 本地开发服务器
+- `pnpm build:parsers`：编译打包共享解析器到桌面端内嵌资源 `desktop/src-tauri/resources/parsers-bundle.js`
+- `pnpm generate:icons`：重新生成桌面端与应用托盘图标
 - `pnpm test`：运行 Vitest 单元测试（Mapper、自动复位、智能选号、预警、Pace Tick、同步校验、扩展解析器夹具）
 - `pnpm build`：执行 `prisma generate && next build` 生产构建校验
+- `pnpm --dir desktop exec tsc --noEmit` & `pnpm --dir desktop build`：桌面端前端类型检查与 Vite 构建
+- `cargo test --manifest-path desktop/src-tauri/Cargo.toml`：运行桌面端 Rust 后端单元测试
+- `pnpm --dir desktop tauri build`：构建本机生产桌面端可执行文件与安装包（`.msi` / `.exe` / `.dmg`）
