@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import type {
   AccountRenamePatch,
   DesktopBridgeStatus,
@@ -127,7 +126,7 @@ export async function resizePopoverWindow(height: number): Promise<void> {
   if (!isTauriRuntime()) return;
   const clamped = Math.max(360, Math.min(540, Math.round(height)));
   try {
-    await getCurrentWindow().setSize(new LogicalSize(500, clamped));
+    await invoke<void>("resize_popover", { width: 500, height: clamped });
   } catch {
     // Ignore transient resize errors if window is hidden or closing
   }

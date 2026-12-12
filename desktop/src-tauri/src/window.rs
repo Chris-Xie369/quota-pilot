@@ -2,7 +2,9 @@ use std::str::FromStr;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Manager, PhysicalPosition, Rect, Runtime, WebviewWindow};
+use tauri::{
+    AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, Runtime, WebviewWindow,
+};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
@@ -87,7 +89,7 @@ pub fn position_popover<R: Runtime>(window: &WebviewWindow<R>, tray_rect: Option
     let min_x = wa_x + 8;
     let max_x = (wa_x + wa_w - win_w - 8).max(min_x);
     let min_y = wa_y + 8;
-    let max_y = (wa_y + wa_h - win_h - 8).max(min_y);
+    let max_y = (wa_y + wa_h - win_h - 12).max(min_y);
 
     let (x, y) = if let Some(rect) = tray_rect {
         let r_pos = rect.position.to_physical::<i32>(scale);
@@ -124,6 +126,7 @@ pub fn show_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
     };
     if let Some(state) = app.try_state::<AppState>() {
         state.last_shown_ms.store(now_millis(), Ordering::Relaxed);
+        state.last_blur_hidden_ms.store(0, Ordering::Relaxed);
     }
     position_popover(&window, tray_rect);
     let _ = window.unminimize();
@@ -132,6 +135,9 @@ pub fn show_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
 }
 
 pub fn hide_popover<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.last_blur_hidden_ms.store(0, Ordering::Relaxed);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
@@ -145,6 +151,15 @@ pub fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
     if visible {
         hide_popover(app);
     } else {
+        if tray_rect.is_some() {
+            if let Some(state) = app.try_state::<AppState>() {
+                let last_blur_ms = state.last_blur_hidden_ms.load(Ordering::Relaxed);
+                if should_suppress_tray_reshow(now_millis(), last_blur_ms, TRAY_BLUR_DEBOUNCE_MS) {
+                    state.last_blur_hidden_ms.store(0, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
         show_popover(app, tray_rect);
     }
 }
@@ -156,21 +171,295 @@ pub fn handle_focus_lost<R: Runtime>(app: &AppHandle<R>) {
     if state.pinned.load(Ordering::Relaxed) {
         return;
     }
-    let elapsed = now_millis().saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let now = now_millis();
+    let elapsed = now.saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
     if elapsed < 250 {
         return;
     }
-    hide_popover(app);
+    // Record blur-hide timestamp so a tray MouseDown->Focused(false) doesn't immediately reopen on MouseUp
+    state
+        .last_blur_hidden_ms
+        .store(now.max(1), Ordering::Relaxed);
+    let _ = window.hide();
+}
+
+pub fn resize_popover<R: Runtime>(app: &AppHandle<R>, width: f64, height: f64) {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+
+    let logical_size = LogicalSize::new(width, height);
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+
+    let Some(monitor) = monitor else {
+        let _ = window.set_size(logical_size);
+        return;
+    };
+
+    let scale = monitor.scale_factor();
+    let wa = monitor.work_area();
+    let work_area = WorkAreaRect {
+        x: wa.position.x,
+        y: wa.position.y,
+        width: wa.size.width as i32,
+        height: wa.size.height as i32,
+    };
+
+    let new_phys = logical_size.to_physical::<u32>(scale);
+    let new_w = new_phys.width as i32;
+    let new_h = new_phys.height as i32;
+
+    if let (Ok(old_pos), Ok(old_size)) = (window.outer_position(), window.outer_size()) {
+        let current = WindowRect {
+            x: old_pos.x,
+            y: old_pos.y,
+            width: old_size.width as i32,
+            height: old_size.height as i32,
+        };
+        let (new_x, new_y) = compute_resized_popover_position(current, new_w, new_h, work_area);
+
+        if new_y < old_pos.y {
+            let _ = window.set_position(PhysicalPosition::new(new_x, new_y));
+            let _ = window.set_size(logical_size);
+        } else {
+            let _ = window.set_size(logical_size);
+            let _ = window.set_position(PhysicalPosition::new(new_x, new_y));
+        }
+    } else {
+        let _ = window.set_size(logical_size);
+    }
+}
+
+pub const TRAY_BLUR_DEBOUNCE_MS: u64 = 350;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkAreaRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn should_suppress_tray_reshow(
+    now_ms: u64,
+    last_blur_hidden_ms: u64,
+    debounce_ms: u64,
+) -> bool {
+    if last_blur_hidden_ms == 0 {
+        return false;
+    }
+    match now_ms.checked_sub(last_blur_hidden_ms) {
+        Some(elapsed) => elapsed <= debounce_ms,
+        None => false,
+    }
+}
+
+pub fn compute_resized_popover_position(
+    current: WindowRect,
+    new_width: i32,
+    new_height: i32,
+    work_area: WorkAreaRect,
+) -> (i32, i32) {
+    let min_x = work_area.x + 8;
+    let max_x = (work_area.x + work_area.width - new_width - 8).max(min_x);
+    let min_y = if cfg!(target_os = "macos") {
+        work_area.y + 4
+    } else {
+        work_area.y + 8
+    };
+    let max_y = (work_area.y + work_area.height - new_height - 12).max(min_y);
+
+    let new_x = current.x.clamp(min_x, max_x);
+
+    let dist_top = current.y - work_area.y;
+    let dist_bottom = (work_area.y + work_area.height) - (current.y + current.height);
+    let target_y = if dist_bottom <= dist_top {
+        (current.y + current.height) - new_height
+    } else {
+        current.y
+    };
+
+    let new_y = target_y.clamp(min_y, max_y);
+    (new_x, new_y)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_shortcut_str;
+    use super::{
+        compute_resized_popover_position, normalize_shortcut_str, should_suppress_tray_reshow,
+        WindowRect, WorkAreaRect, TRAY_BLUR_DEBOUNCE_MS,
+    };
 
     #[test]
     fn test_normalize_shortcut_str() {
         assert_eq!(normalize_shortcut_str("Option+Q"), "Alt+Q");
         assert_eq!(normalize_shortcut_str("Cmd + Shift + Q"), "Super+Shift+Q");
         assert_eq!(normalize_shortcut_str("ctrl+alt+p"), "Control+alt+p");
+    }
+
+    #[test]
+    fn test_should_suppress_tray_reshow() {
+        assert!(!should_suppress_tray_reshow(100, 0, TRAY_BLUR_DEBOUNCE_MS));
+        assert!(should_suppress_tray_reshow(
+            10_200,
+            10_000,
+            TRAY_BLUR_DEBOUNCE_MS
+        ));
+        assert!(should_suppress_tray_reshow(
+            10_350,
+            10_000,
+            TRAY_BLUR_DEBOUNCE_MS
+        ));
+        assert!(!should_suppress_tray_reshow(
+            10_351,
+            10_000,
+            TRAY_BLUR_DEBOUNCE_MS
+        ));
+        assert!(!should_suppress_tray_reshow(
+            9_900,
+            10_000,
+            TRAY_BLUR_DEBOUNCE_MS
+        ));
+    }
+
+    #[test]
+    fn test_resize_popover_bottom_anchored_grows_upward_and_shrinks_back() {
+        let wa = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let initial = WindowRect {
+            x: 1408,
+            y: 668,
+            width: 500,
+            height: 360,
+        };
+
+        let (x_grown, y_grown) = compute_resized_popover_position(initial, 500, 520, wa);
+        assert_eq!((x_grown, y_grown), (1408, 508));
+        assert!(y_grown + 520 <= wa.y + wa.height - 12);
+
+        let grown = WindowRect {
+            x: x_grown,
+            y: y_grown,
+            width: 500,
+            height: 520,
+        };
+        let (x_shrunk, y_shrunk) = compute_resized_popover_position(grown, 500, 360, wa);
+        assert_eq!((x_shrunk, y_shrunk), (1408, 668));
+    }
+
+    #[test]
+    fn test_resize_popover_clamps_bottom_overflow_and_small_screen_top() {
+        let wa = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let tight_bottom = WindowRect {
+            x: 1408,
+            y: 672,
+            width: 500,
+            height: 360,
+        };
+        assert_eq!(
+            compute_resized_popover_position(tight_bottom, 500, 520, wa),
+            (1408, 508)
+        );
+
+        let short_wa = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 500,
+        };
+        let short_initial = WindowRect {
+            x: 768,
+            y: 128,
+            width: 500,
+            height: 360,
+        };
+        assert_eq!(
+            compute_resized_popover_position(short_initial, 500, 520, short_wa),
+            (768, 8)
+        );
+
+        let offset_wa = WorkAreaRect {
+            x: 1920,
+            y: 40,
+            width: 1920,
+            height: 1000,
+        };
+        let offset_initial = WindowRect {
+            x: 3328,
+            y: 668,
+            width: 500,
+            height: 360,
+        };
+        assert_eq!(
+            compute_resized_popover_position(offset_initial, 580, 520, offset_wa),
+            (3252, 508)
+        );
+    }
+
+    #[test]
+    fn test_resize_popover_top_anchored_stays_anchored_unless_overflowing() {
+        let mac_wa = WorkAreaRect {
+            x: 0,
+            y: 25,
+            width: 1440,
+            height: 875,
+        };
+        let top_initial = WindowRect {
+            x: 928,
+            y: 33,
+            width: 500,
+            height: 360,
+        };
+        assert_eq!(
+            compute_resized_popover_position(top_initial, 500, 520, mac_wa),
+            (928, 33)
+        );
+
+        let short_top_wa = WorkAreaRect {
+            x: 0,
+            y: 25,
+            width: 1440,
+            height: 560,
+        };
+        let low_top_initial = WindowRect {
+            x: 928,
+            y: 100,
+            width: 500,
+            height: 360,
+        };
+        assert_eq!(
+            compute_resized_popover_position(low_top_initial, 500, 520, short_top_wa),
+            (928, 53)
+        );
     }
 }

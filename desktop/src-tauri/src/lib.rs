@@ -22,6 +22,7 @@ pub struct AppState {
     pub cloud_sync_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     pub pinned: Arc<AtomicBool>,
     pub last_shown_ms: Arc<AtomicU64>,
+    pub last_blur_hidden_ms: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -371,6 +372,11 @@ fn hide_popover(app: AppHandle) {
     window::hide_popover(&app);
 }
 
+#[tauri::command]
+fn resize_popover(app: AppHandle, width: f64, height: f64) {
+    window::resize_popover(&app, width, height);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -403,6 +409,7 @@ pub fn run() {
                 cloud_sync_tx: None,
                 pinned: Arc::new(AtomicBool::new(false)),
                 last_shown_ms: Arc::new(AtomicU64::new(0)),
+                last_blur_hidden_ms: Arc::new(AtomicU64::new(0)),
             });
 
             tray::setup_tray(app.handle())?;
@@ -443,6 +450,7 @@ pub fn run() {
             export_backup_json,
             import_backup_json,
             hide_popover,
+            resize_popover,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuotaPilot desktop application");
