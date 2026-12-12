@@ -1,3 +1,4 @@
+pub mod cdp_collector;
 pub mod models;
 pub mod store;
 pub mod tray;
@@ -11,6 +12,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
 
+use crate::cdp_collector::{CollectorRuntime, CollectorRuntimeState};
 use crate::models::{
     AccountRenamePatch, AlertDismissInput, DesktopBridgeStatus, DesktopConfigPatch,
     HudBridgeSnapshot, PoolCalibrationPatch,
@@ -19,6 +21,7 @@ use crate::store::{resolve_data_dir, AppStore};
 
 pub struct AppState {
     pub store: Arc<Mutex<AppStore>>,
+    pub collector: Arc<CollectorRuntime>,
     pub cloud_sync_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     pub pinned: Arc<AtomicBool>,
     pub last_shown_ms: Arc<AtomicU64>,
@@ -32,7 +35,11 @@ pub struct CleanupManualPoolsResponse {
     pub snapshot: HudBridgeSnapshot,
 }
 
-fn build_snapshot(store: &mut AppStore, pinned: bool) -> Result<HudBridgeSnapshot, String> {
+pub(crate) fn build_snapshot(
+    store: &mut AppStore,
+    collector: &CollectorRuntimeState,
+    pinned: bool,
+) -> Result<HudBridgeSnapshot, String> {
     let now = Utc::now();
     store
         .read_state_with_resets(now)
@@ -61,10 +68,10 @@ fn build_snapshot(store: &mut AppStore, pinned: bool) -> Result<HudBridgeSnapsho
     };
 
     let bridge_status = DesktopBridgeStatus {
-        collector_busy: false,
-        collector_available: false,
-        refreshing_account_id: None,
-        refresh_progress_label: None,
+        collector_busy: collector.collector_busy,
+        collector_available: collector.collector_available,
+        refreshing_account_id: collector.refreshing_account_id.clone(),
+        refresh_progress_label: collector.refresh_progress_label.clone(),
         pinned,
         shortcut: cfg.hotkey.clone(),
         autostart_enabled: cfg.autostart_enabled,
@@ -101,7 +108,7 @@ fn broadcast_snapshot(app: &AppHandle, store: &AppStore, snapshot: &HudBridgeSna
     let _ = app.emit("qp://state-updated", snapshot);
 }
 
-fn schedule_cloud_sync(state: &AppState) {
+pub(crate) fn schedule_cloud_sync(state: &AppState) {
     if let Some(tx) = &state.cloud_sync_tx {
         let _ = tx.send(());
     }
@@ -110,11 +117,12 @@ fn schedule_cloud_sync(state: &AppState) {
 #[tauri::command]
 fn get_hud_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let mut store = state
         .store
         .lock()
         .map_err(|_| "状态锁已损坏".to_string())?;
-    let snapshot = build_snapshot(&mut store, pinned)?;
+    let snapshot = build_snapshot(&mut store, &collector_status, pinned)?;
     tray::update_tray_status(&app, &store.state, &store.config);
     Ok(snapshot)
 }
@@ -162,7 +170,8 @@ fn update_desktop_config(
         }
 
         let pinned = state.pinned.load(Ordering::Relaxed);
-        let snap = build_snapshot(&mut store, pinned)?;
+        let collector_status = state.collector.snapshot_state();
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -178,6 +187,7 @@ fn update_pool_manual(
     patch: PoolCalibrationPatch,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
             .store
@@ -186,7 +196,7 @@ fn update_pool_manual(
         store
             .update_pool_calibration(&pool_id, patch, Utc::now())
             .map_err(|e| format!("更新额度池失败: {}", e))?;
-        let snap = build_snapshot(&mut store, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -202,6 +212,7 @@ fn rename_account(
     patch: AccountRenamePatch,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
             .store
@@ -210,7 +221,7 @@ fn rename_account(
         store
             .rename_account(&account_id, patch, Utc::now())
             .map_err(|e| format!("更新账号失败: {}", e))?;
-        let snap = build_snapshot(&mut store, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -225,6 +236,7 @@ fn delete_account(
     account_id: String,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
             .store
@@ -233,7 +245,7 @@ fn delete_account(
         store
             .delete_account(&account_id)
             .map_err(|e| format!("删除账号失败: {}", e))?;
-        let snap = build_snapshot(&mut store, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -248,6 +260,7 @@ fn reorder_accounts(
     ordered_ids: Vec<String>,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
             .store
@@ -256,7 +269,7 @@ fn reorder_accounts(
         store
             .reorder_accounts(&ordered_ids, Utc::now())
             .map_err(|e| format!("保存账号排序失败: {}", e))?;
-        let snap = build_snapshot(&mut store, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -270,6 +283,7 @@ fn cleanup_manual_pools(
     state: State<'_, AppState>,
 ) -> Result<CleanupManualPoolsResponse, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let (removed_count, snapshot) = {
         let mut store = state
             .store
@@ -278,7 +292,7 @@ fn cleanup_manual_pools(
         let removed = store
             .cleanup_manual_pools()
             .map_err(|e| format!("清理手动池失败: {}", e))?;
-        let snap = build_snapshot(&mut store, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         (removed, snap)
     };
@@ -298,6 +312,7 @@ fn dismiss_alert(
     input: AlertDismissInput,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
             .store
@@ -306,7 +321,7 @@ fn dismiss_alert(
         store
             .dismiss_alert(input, Utc::now())
             .map_err(|e| format!("忽略提醒失败: {}", e))?;
-        let snap = build_snapshot(&mut store, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -324,11 +339,12 @@ fn set_window_pinned(
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_always_on_top(true);
     }
+    let collector_status = state.collector.snapshot_state();
     let mut store = state
         .store
         .lock()
         .map_err(|_| "状态锁已损坏".to_string())?;
-    let snap = build_snapshot(&mut store, pinned)?;
+    let snap = build_snapshot(&mut store, &collector_status, pinned)?;
     broadcast_snapshot(&app, &store, &snap);
     Ok(snap)
 }
@@ -351,6 +367,7 @@ fn import_backup_json(
     raw_json: String,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
             .store
@@ -359,7 +376,7 @@ fn import_backup_json(
         store
             .import_backup_json(&raw_json, Utc::now())
             .map_err(|e| format!("导入备份失败: {}", e))?;
-        let snap = build_snapshot(&mut store, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -406,6 +423,7 @@ pub fn run() {
 
             app.manage(AppState {
                 store: Arc::new(Mutex::new(store)),
+                collector: Arc::new(CollectorRuntime::new()),
                 cloud_sync_tx: None,
                 pinned: Arc::new(AtomicBool::new(false)),
                 last_shown_ms: Arc::new(AtomicU64::new(0)),
@@ -414,6 +432,8 @@ pub fn run() {
 
             tray::setup_tray(app.handle())?;
             tray::update_tray_status(app.handle(), &initial_state, &initial_config);
+            cdp_collector::spawn_background_scheduler(app.handle().clone());
+            cdp_collector::bootstrap_unmapped_profiles(app.handle().clone());
 
             if !initial_hotkey.is_empty() {
                 if let Err(err) = window::register_hotkey(app.handle(), &initial_hotkey) {
@@ -451,6 +471,11 @@ pub fn run() {
             import_backup_json,
             hide_popover,
             resize_popover,
+            cdp_collector::connect_google_account,
+            cdp_collector::relogin_google_account,
+            cdp_collector::refresh_accounts,
+            cdp_collector::cancel_collector,
+            cdp_collector::get_collector_runtime_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuotaPilot desktop application");

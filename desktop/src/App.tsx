@@ -21,6 +21,7 @@ import type {
 } from "@/types/quota";
 import {
   cleanupManualPools,
+  connectGoogleAccount,
   deleteAccount,
   dismissAlert,
   exportBackupJson,
@@ -29,6 +30,8 @@ import {
   importBackupJson,
   onDesktopNotify,
   onStateUpdated,
+  refreshAccounts,
+  reloginGoogleAccount,
   renameAccount,
   reorderAccounts,
   resizePopoverWindow,
@@ -65,6 +68,10 @@ function createFallbackSnapshot(): HudBridgeSnapshot {
       cloudSyncApiKeySet: false,
     },
     bridgeStatus: {
+      collectorBusy: false,
+      collectorAvailable: false,
+      refreshingAccountId: null,
+      refreshProgressLabel: null,
       pinned: false,
       shortcut: "Alt+Q",
       autostartEnabled: false,
@@ -322,6 +329,26 @@ export function App() {
   const adapter = React.useMemo<HudHostAdapter>(
     () => ({
       mode: "desktop",
+
+      onRefreshAll: async () => {
+        const next = await refreshAccounts(null);
+        applySnapshot(next);
+      },
+
+      onRefreshAccount: async (account: AccountDto) => {
+        const next = await refreshAccounts(account.id);
+        applySnapshot(next);
+      },
+
+      onConnectGoogle: async () => {
+        const next = await connectGoogleAccount();
+        applySnapshot(next);
+      },
+
+      onReloginAccount: async (account: AccountDto) => {
+        const next = await reloginGoogleAccount(account.id);
+        applySnapshot(next);
+      },
 
       onUpdatePool: async (pool: QuotaPoolDto, patch: PoolCalibrationPatch) => {
         const previous = snapshotRef.current;

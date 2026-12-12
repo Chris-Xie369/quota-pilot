@@ -1,7 +1,8 @@
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Runtime};
 
+use crate::cdp_collector;
 use crate::models::{LocalConfig, LocalState};
 use crate::window;
 
@@ -44,25 +45,14 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             }
             "refresh_all" => {
                 window::show_popover(app, None);
-                let _ = app.emit(
-                    "qp://notify",
-                    serde_json::json!({
-                        "kind": "info",
-                        "text": "本地自动采集引擎将在下一阶段接入"
-                    }),
-                );
+                cdp_collector::trigger_refresh_all_from_tray(app);
             }
             "connect_google" => {
                 window::show_popover(app, None);
-                let _ = app.emit(
-                    "qp://notify",
-                    serde_json::json!({
-                        "kind": "info",
-                        "text": "Google 账号登录采集将在下一阶段接入"
-                    }),
-                );
+                cdp_collector::trigger_connect_from_tray(app);
             }
             "quit" => {
+                cdp_collector::cancel_active_jobs(app);
                 app.exit(0);
             }
             _ => {}

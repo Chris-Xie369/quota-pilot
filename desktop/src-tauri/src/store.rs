@@ -544,6 +544,64 @@ impl AppStore {
         write_atomic_json(&self.data_dir.join("config.json"), &self.config)
     }
 
+    pub fn profiles_dir(&self) -> PathBuf {
+        self.data_dir.join("profiles")
+    }
+
+    pub fn account_profile_dir(&self, account_id: &str) -> PathBuf {
+        let safe_id: String = account_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.profiles_dir().join(safe_id)
+    }
+
+    pub fn has_account_profile(&self, account_id: &str) -> bool {
+        self.account_profile_dir(account_id).is_dir()
+    }
+
+    pub fn list_orphan_profile_ids(&self) -> Vec<String> {
+        let dir = self.profiles_dir();
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| !name.starts_with('.') && !name.starts_with("pending-"))
+            .filter(|name| Uuid::parse_str(name).is_ok())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn mark_account_sync_failure(
+        &mut self,
+        account_id: &str,
+        sync_status: &str,
+        error_msg: &str,
+        now: DateTime<Utc>,
+    ) -> Result<LocalAccount> {
+        apply_due_resets(&mut self.state, now);
+        let now_iso = now.to_rfc3339();
+        let Some(acc) = self.state.accounts.iter_mut().find(|a| a.id == account_id) else {
+            bail!("账号不存在: {}", account_id);
+        };
+        acc.sync_status = sync_status.to_string();
+        acc.last_sync_error = Some(error_msg.to_string());
+        acc.updated_at = now_iso;
+        let updated = acc.clone();
+        self.save_atomic()?;
+        Ok(updated)
+    }
+
     /// Every read MUST evaluate due resets before returning state.
     pub fn read_state_with_resets(&mut self, now: DateTime<Utc>) -> Result<&LocalState> {
         let count = apply_due_resets(&mut self.state, now);
@@ -725,9 +783,25 @@ impl AppStore {
                 })
             });
 
+        let can_upgrade_key = if let Some(idx) = found_idx {
+            let acc = &self.state.accounts[idx];
+            let has_synthetic = acc
+                .account_key
+                .as_deref()
+                .map(|k| k.starts_with("account:"))
+                .unwrap_or(true);
+            has_synthetic
+                && !normalized_key.starts_with("account:")
+                && !self.state.accounts.iter().enumerate().any(|(i, other)| {
+                    i != idx && other.account_key.as_deref() == Some(normalized_key.as_str())
+                })
+        } else {
+            false
+        };
+
         let account_idx = if let Some(idx) = found_idx {
             let acc = &mut self.state.accounts[idx];
-            if acc.account_key.is_none() && !normalized_key.starts_with("account:") {
+            if can_upgrade_key {
                 acc.account_key = Some(normalized_key.clone());
             }
             if let Some(meta) = &input.account {
@@ -781,8 +855,13 @@ impl AppStore {
                         .unwrap_or(&normalized_key)
                         .to_string()
                 });
+            let new_id = account_id_hint
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
             let new_acc = LocalAccount {
-                id: Uuid::new_v4().to_string(),
+                id: new_id,
                 account_key: Some(normalized_key.clone()),
                 name: default_name,
                 email_hint: meta.and_then(|m| m.email_hint.clone()),

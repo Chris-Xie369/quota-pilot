@@ -37,6 +37,14 @@ export interface DesktopNotifyPayload {
   text: string;
 }
 
+export interface CollectorRuntimeState {
+  collectorBusy: boolean;
+  collectorAvailable: boolean;
+  refreshingAccountId: string | null;
+  refreshProgressLabel: string | null;
+  lastError: string | null;
+}
+
 export interface DismissAlertInput {
   kind: AlertItem["kind"];
   accountId: string;
@@ -115,6 +123,32 @@ export async function importBackupJson(
   rawJson: string,
 ): Promise<HudBridgeSnapshot> {
   return invoke<HudBridgeSnapshot>("import_backup_json", { rawJson });
+}
+
+export async function connectGoogleAccount(): Promise<HudBridgeSnapshot> {
+  return invoke<HudBridgeSnapshot>("connect_google_account");
+}
+
+export async function reloginGoogleAccount(
+  accountId: string,
+): Promise<HudBridgeSnapshot> {
+  return invoke<HudBridgeSnapshot>("relogin_google_account", { accountId });
+}
+
+export async function refreshAccounts(
+  accountId?: string | null,
+): Promise<HudBridgeSnapshot> {
+  return invoke<HudBridgeSnapshot>("refresh_accounts", {
+    accountId: accountId ?? null,
+  });
+}
+
+export async function cancelCollector(): Promise<HudBridgeSnapshot> {
+  return invoke<HudBridgeSnapshot>("cancel_collector");
+}
+
+export async function getCollectorRuntimeState(): Promise<CollectorRuntimeState> {
+  return invoke<CollectorRuntimeState>("get_collector_runtime_state");
 }
 
 export async function hidePopover(): Promise<void> {
