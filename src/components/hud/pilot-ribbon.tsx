@@ -36,6 +36,7 @@ interface PilotRibbonProps {
   settingsOpen: boolean;
   onToggleSettings: () => void;
   onCopyEmail: (email: string, account?: AccountDto) => void;
+  onNotify: (kind: "info" | "error", text: string) => void;
 }
 
 /**
@@ -51,6 +52,7 @@ export function PilotRibbon({
   settingsOpen,
   onToggleSettings,
   onCopyEmail,
+  onNotify,
 }: PilotRibbonProps) {
   const [alertsExpanded, setAlertsExpanded] = React.useState(false);
   const isWeb = adapter.mode === "web";
@@ -66,6 +68,13 @@ export function PilotRibbon({
     : "h-[28px] w-[28px]";
 
   const hasDangerAlert = alerts.some((a) => a.severity === "danger");
+
+  const runSafe = (fn?: () => Promise<void> | void) => {
+    if (!fn) return;
+    void Promise.resolve(fn()).catch((err) =>
+      onNotify("error", err instanceof Error ? err.message : "操作失败"),
+    );
+  };
 
   return (
     <header
@@ -88,7 +97,7 @@ export function PilotRibbon({
       <div
         className={cn(
           "flex items-center justify-between gap-2 px-3",
-          isWeb ? "min-h-[46px] py-1 sm:min-h-[42px] sm:py-0" : "h-[42px]",
+          isWeb ? "min-h-[46px] py-1 sm:min-h-[42px] sm:py-0" : "min-h-[42px] py-1",
         )}
       >
         {/* Left: Logo + 领航建议 + up to 2 copy-email pills */}
@@ -109,7 +118,12 @@ export function PilotRibbon({
           </div>
 
           {callouts.length > 0 ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
+            <div
+              className={cn(
+                "flex min-w-0 items-center gap-1",
+                isWeb ? "flex-wrap" : "flex-nowrap overflow-hidden",
+              )}
+            >
               {callouts.map((pill) => {
                 const matched = accounts.find((a) => a.id === pill.accountId);
                 const copyValue = pill.emailHint || pill.accountName;
@@ -124,8 +138,10 @@ export function PilotRibbon({
                         : `${pill.accountName}（余量 ${pill.percentage}%）`
                     }
                     className={cn(
-                      "inline-flex max-w-[148px] items-center gap-1 rounded-full border px-2 text-[12px] font-medium transition-colors cursor-pointer",
-                      isWeb ? "min-h-[40px] sm:min-h-[26px]" : "h-[24px]",
+                      "inline-flex items-center gap-1 rounded-full border px-2 text-[12px] font-medium transition-colors cursor-pointer",
+                      isWeb
+                        ? "min-h-[40px] max-w-[148px] sm:min-h-[26px]"
+                        : "h-[24px] min-w-0 max-w-[136px] shrink",
                       pill.expiringSoon
                         ? isDark
                           ? "border-amber-500/45 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
@@ -157,7 +173,7 @@ export function PilotRibbon({
             <button
               type="button"
               disabled={collectorBusy}
-              onClick={() => void adapter.onRefreshAll?.()}
+              onClick={() => runSafe(adapter.onRefreshAll)}
               aria-label="刷新全部真实额度"
               title={
                 collectorBusy
@@ -186,7 +202,7 @@ export function PilotRibbon({
             <button
               type="button"
               disabled={collectorBusy}
-              onClick={() => void adapter.onConnectGoogle?.()}
+              onClick={() => runSafe(adapter.onConnectGoogle)}
               aria-label="登录添加 Google 账号"
               title="打开独立 Chrome 窗口登录并添加账号"
               className={cn(
@@ -205,7 +221,7 @@ export function PilotRibbon({
           {adapter.mode === "desktop" && adapter.onTogglePin ? (
             <button
               type="button"
-              onClick={() => void adapter.onTogglePin?.()}
+              onClick={() => runSafe(adapter.onTogglePin)}
               aria-label={pinned ? "取消置顶" : "置顶窗口"}
               aria-pressed={pinned}
               title={pinned ? "已置顶（点击取消）" : "置顶常驻（Esc 可恢复）"}
@@ -322,7 +338,7 @@ export function PilotRibbon({
                     {adapter.onDismissAlert ? (
                       <button
                         type="button"
-                        onClick={() => void adapter.onDismissAlert?.(alert)}
+                        onClick={() => runSafe(() => adapter.onDismissAlert?.(alert))}
                         className={cn(
                           "inline-flex shrink-0 items-center gap-1 rounded border border-current/25 px-2 text-[11px] font-medium hover:bg-white/10 cursor-pointer",
                           isWeb ? "min-h-[40px] sm:min-h-[26px]" : "h-[24px]",

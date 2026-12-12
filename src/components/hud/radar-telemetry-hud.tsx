@@ -2,12 +2,17 @@
 
 import * as React from "react";
 import { Check, Cloud, CloudOff, Plus, RefreshCw } from "lucide-react";
+import {
+  resolveAccountCloudPool,
+  resolveAccountCreditsPool,
+} from "@/lib/quota/hud-metrics";
 import { cn, formatSyncAgo } from "@/lib/utils";
 import type { AccountDto, DashboardData, QuotaPoolDto } from "@/types/quota";
 import { HudAccountRow } from "./hud-account-row";
 import { HudSettingsDrawer } from "./hud-settings-drawer";
 import { PilotRibbon } from "./pilot-ribbon";
 import {
+  filterAccountPoolsForHudTab,
   getHudThemeTokens,
   type DesktopBridgeStatus,
   type HudFilterMode,
@@ -79,6 +84,7 @@ export function RadarTelemetryHud({
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [bindPickerOpen, setBindPickerOpen] = React.useState(false);
+  const [bindingAgyId, setBindingAgyId] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<{
     kind: "info" | "error";
     text: string;
@@ -108,6 +114,31 @@ export function RadarTelemetryHud({
   React.useEffect(() => {
     onDetailOpenChange?.(selectedDetail !== null);
   }, [selectedDetail, onDetailOpenChange]);
+
+  React.useEffect(() => {
+    if (!selectedDetail) return;
+    const acc = data.accounts.find((a) => a.id === selectedDetail.accountId);
+    if (!acc) {
+      setSelectedDetail(null);
+      return;
+    }
+    const pool = acc.pools.find(
+      (p) => p.id === selectedDetail.poolId && p.enabled,
+    );
+    if (!pool) {
+      setSelectedDetail(null);
+      return;
+    }
+    const inActiveTab = filterAccountPoolsForHudTab(acc.pools, filter).some(
+      (p) => p.id === pool.id,
+    );
+    const isBenefitSideTarget =
+      pool.id === resolveAccountCreditsPool(acc.pools)?.id ||
+      pool.id === resolveAccountCloudPool(acc.pools)?.id;
+    if (!inActiveTab && !isBenefitSideTarget) {
+      setSelectedDetail(null);
+    }
+  }, [data.accounts, filter, selectedDetail]);
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -237,6 +268,7 @@ export function RadarTelemetryHud({
         settingsOpen={settingsOpen}
         onToggleSettings={() => setSettingsOpen((prev) => !prev)}
         onCopyEmail={(email, acc) => void handleCopyEmail(email, acc)}
+        onNotify={showToast}
       />
 
       {/* 30px Dimension Filter Bar */}
@@ -259,7 +291,10 @@ export function RadarTelemetryHud({
                 key={tab.id}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setFilter(tab.id)}
+                onClick={() => {
+                  setFilter(tab.id);
+                  setSelectedDetail(null);
+                }}
                 className={cn(
                   "shrink-0 rounded-md px-2 text-[12px] font-medium transition-colors cursor-pointer",
                   isWeb ? "min-h-[40px] sm:min-h-[24px]" : "h-[22px]",
@@ -312,7 +347,14 @@ export function RadarTelemetryHud({
               {adapter.onConnectGoogle ? (
                 <button
                   type="button"
-                  onClick={() => void adapter.onConnectGoogle?.()}
+                  onClick={() =>
+                    void Promise.resolve(adapter.onConnectGoogle?.()).catch((err) =>
+                      showToast(
+                        "error",
+                        err instanceof Error ? err.message : "启动登录失败",
+                      ),
+                    )
+                  }
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg bg-[var(--qp-accent)] px-3 text-[12px] font-semibold text-slate-950 hover:opacity-90 cursor-pointer",
                     isWeb ? "min-h-[40px] sm:min-h-[30px]" : "h-[30px]",
@@ -325,7 +367,14 @@ export function RadarTelemetryHud({
               {adapter.onPullCloudNow ? (
                 <button
                   type="button"
-                  onClick={() => void adapter.onPullCloudNow?.()}
+                  onClick={() =>
+                    void Promise.resolve(adapter.onPullCloudNow?.()).catch((err) =>
+                      showToast(
+                        "error",
+                        err instanceof Error ? err.message : "云端拉取失败",
+                      ),
+                    )
+                  }
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg border px-3 text-[12px] font-medium text-[var(--qp-text)] hover:border-[var(--qp-accent)] cursor-pointer",
                     isWeb ? "min-h-[40px] sm:min-h-[30px]" : "h-[30px]",
@@ -389,7 +438,10 @@ export function RadarTelemetryHud({
             <button
               type="button"
               onClick={() => setBindPickerOpen(false)}
-              className="text-[11px] text-[var(--qp-text-muted)] hover:text-[var(--qp-text)] cursor-pointer"
+              className={cn(
+                "rounded px-2 text-[11px] text-[var(--qp-text-muted)] hover:text-[var(--qp-text)] cursor-pointer",
+                isWeb ? "min-h-[40px] sm:min-h-[28px]" : "h-[24px]",
+              )}
             >
               取消
             </button>
@@ -399,13 +451,24 @@ export function RadarTelemetryHud({
               <button
                 key={acc.id}
                 type="button"
+                disabled={bindingAgyId !== null}
                 onClick={() => {
-                  setBindPickerOpen(false);
-                  void adapter.onBindPendingAgy?.(acc.id);
-                  showToast("info", `已绑定 AGY 快照至 ${acc.name}`);
+                  setBindingAgyId(acc.id);
+                  void Promise.resolve(adapter.onBindPendingAgy?.(acc.id))
+                    .then(() => {
+                      setBindPickerOpen(false);
+                      showToast("info", `已绑定 AGY 快照至 ${acc.name}`);
+                    })
+                    .catch((err) =>
+                      showToast(
+                        "error",
+                        err instanceof Error ? err.message : "AGY 绑定失败",
+                      ),
+                    )
+                    .finally(() => setBindingAgyId(null));
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium text-[var(--qp-text)] hover:border-[var(--qp-accent)] cursor-pointer",
+                  "inline-flex items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium text-[var(--qp-text)] hover:border-[var(--qp-accent)] cursor-pointer disabled:opacity-50",
                   isWeb ? "min-h-[40px] sm:min-h-[28px]" : "h-[26px]",
                 )}
                 style={{
@@ -449,7 +512,7 @@ export function RadarTelemetryHud({
       <footer
         className={cn(
           "flex shrink-0 items-center justify-between gap-2 border-t px-3 text-[11px]",
-          isWeb ? "min-h-[36px] py-1 sm:min-h-[28px] sm:py-0" : "h-[28px]",
+          isWeb ? "min-h-[44px] py-1 sm:min-h-[28px] sm:py-0" : "h-[28px]",
         )}
         style={{
           backgroundColor: "var(--qp-chrome)",
@@ -463,8 +526,8 @@ export function RadarTelemetryHud({
               type="button"
               onClick={() => setBindPickerOpen((prev) => !prev)}
               className={cn(
-                "inline-flex items-center gap-1 rounded px-1.5 font-semibold cursor-pointer",
-                isWeb ? "min-h-[36px] sm:min-h-[22px]" : "h-[22px]",
+                "inline-flex items-center gap-1 rounded px-2 font-semibold cursor-pointer",
+                isWeb ? "min-h-[40px] sm:min-h-[24px]" : "h-[22px]",
                 isDark
                   ? "bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
                   : "bg-amber-500/20 text-amber-800 hover:bg-amber-500/30",
@@ -494,8 +557,8 @@ export function RadarTelemetryHud({
                   )
               }
               className={cn(
-                "inline-flex items-center gap-1 rounded px-1.5 font-medium text-[var(--qp-accent)] hover:bg-[var(--qp-accent-soft)] cursor-pointer",
-                isWeb ? "min-h-[36px] sm:min-h-[22px]" : "h-[22px]",
+                "inline-flex items-center gap-1 rounded px-2 font-medium text-[var(--qp-accent)] hover:bg-[var(--qp-accent-soft)] cursor-pointer",
+                isWeb ? "min-h-[40px] sm:min-h-[24px]" : "h-[22px]",
               )}
             >
               <span>开启 AGY 自动上报</span>

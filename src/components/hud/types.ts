@@ -1,3 +1,4 @@
+import type { AccountRingMetrics } from "@/lib/quota/hud-metrics";
 import { comparePoolDisplayOrder } from "@/lib/quota/pace";
 import { formatCurrency, getDaysUntilBilling } from "@/lib/utils";
 import type {
@@ -340,4 +341,102 @@ export function pickPilotCallouts(
       ),
     )
     .filter((c): c is PilotCallout => c !== null);
+}
+
+function normalizeIdentityEmail(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+/**
+ * Determine whether an account represents the currently active live Antigravity session.
+ * Checks agyActiveEmail against both accountKey and emailHint case-insensitively,
+ * falling back to agyBoundAccountId only when agyActiveEmail is absent and syncStatus is "synced".
+ */
+export function isAccountAgyLive(
+  account: Pick<AccountDto, "id" | "accountKey" | "emailHint" | "syncStatus">,
+  bridgeStatus?: Pick<DesktopBridgeStatus, "agyActiveEmail" | "agyBoundAccountId">,
+): boolean {
+  const activeEmail = normalizeIdentityEmail(bridgeStatus?.agyActiveEmail);
+  if (activeEmail) {
+    return (
+      normalizeIdentityEmail(account.accountKey) === activeEmail ||
+      normalizeIdentityEmail(account.emailHint) === activeEmail
+    );
+  }
+  return Boolean(
+    bridgeStatus?.agyBoundAccountId &&
+      account.id === bridgeStatus.agyBoundAccountId &&
+      account.syncStatus === "synced",
+  );
+}
+
+/**
+ * Determine whether an individual telemetry pool should render as live real-time data
+ * rather than a dimmed non-live snapshot.
+ */
+export function isHudPoolLive(
+  pool: Pick<QuotaPoolDto, "category" | "lastUpdatedBy">,
+  account: Pick<AccountDto, "id" | "accountKey" | "emailHint" | "syncStatus">,
+  bridgeStatus?: Pick<DesktopBridgeStatus, "agyActiveEmail" | "agyBoundAccountId">,
+): boolean {
+  if (pool.lastUpdatedBy !== "api") {
+    return false;
+  }
+  if (pool.category === "antigravity") {
+    return isAccountAgyLive(account, bridgeStatus);
+  }
+  return account.syncStatus === "synced";
+}
+
+/**
+ * Parse a numeric text input preserving explicit 0 while rejecting empty,
+ * whitespace, non-finite, or out-of-range values.
+ */
+export function parseFiniteNumberInput(
+  raw: string,
+  options?: { min?: number; max?: number; round?: boolean },
+): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  const value = options?.round ? Math.round(parsed) : parsed;
+  if (options?.min !== undefined && value < options.min) return null;
+  if (options?.max !== undefined && value > options.max) return null;
+  return value;
+}
+
+/**
+ * Resolve outer 7d ring color strictly from outerWeeklyPct (never bottleneck severity).
+ */
+export function resolveOuterRingColor(metrics: AccountRingMetrics): string {
+  if (!metrics.hasLiveData && metrics.outerWeeklyPct === 100) {
+    return "#64748B";
+  }
+  if (metrics.outerWeeklyPct <= 15) {
+    return "#F43F5E";
+  }
+  if (metrics.outerWeeklyPct < 35) {
+    return "#F59E0B";
+  }
+  return "#10B981";
+}
+
+/**
+ * Resolve inner 5h ring color strictly from innerShortPct.
+ */
+export function resolveInnerRingColor(
+  metrics: AccountRingMetrics,
+  isDark: boolean,
+): string {
+  if (!metrics.hasLiveData && metrics.innerShortPct === 100) {
+    return "#94A3B8";
+  }
+  if (metrics.innerShortPct <= 15) {
+    return "#F43F5E";
+  }
+  if (metrics.innerShortPct < 35) {
+    return "#F59E0B";
+  }
+  return isDark ? "#06B6D4" : "#0891B2";
 }

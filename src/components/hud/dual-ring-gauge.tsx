@@ -4,6 +4,7 @@ import * as React from "react";
 import type { AccountRingMetrics } from "@/lib/quota/hud-metrics";
 import { clampPercentage } from "@/lib/quota/pace";
 import { cn } from "@/lib/utils";
+import { resolveInnerRingColor, resolveOuterRingColor } from "./types";
 
 interface DualRingGaugeProps {
   metrics: AccountRingMetrics;
@@ -11,35 +12,6 @@ interface DualRingGaugeProps {
   isDark?: boolean;
   size?: number;
   className?: string;
-}
-
-function resolveOuterRingColor(metrics: AccountRingMetrics): string {
-  if (!metrics.hasLiveData && metrics.outerWeeklyPct === 100) {
-    return "#64748B";
-  }
-  if (metrics.severity === "danger" || metrics.outerWeeklyPct <= 15) {
-    return "#F43F5E";
-  }
-  if (metrics.severity === "warning" || metrics.outerWeeklyPct < 35) {
-    return "#F59E0B";
-  }
-  return "#10B981";
-}
-
-function resolveInnerRingColor(
-  metrics: AccountRingMetrics,
-  isDark: boolean,
-): string {
-  if (!metrics.hasLiveData && metrics.innerShortPct === 100) {
-    return "#94A3B8";
-  }
-  if (metrics.innerShortPct <= 15) {
-    return "#F43F5E";
-  }
-  if (metrics.innerShortPct < 35) {
-    return "#F59E0B";
-  }
-  return isDark ? "#06B6D4" : "#0891B2";
 }
 
 /**

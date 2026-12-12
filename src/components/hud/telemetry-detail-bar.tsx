@@ -18,7 +18,7 @@ import {
   formatUpdateSource,
 } from "@/lib/utils";
 import type { AccountDto, QuotaPoolDto, QuotaStatus } from "@/types/quota";
-import type { HudHostAdapter } from "./types";
+import { parseFiniteNumberInput, type HudHostAdapter } from "./types";
 
 const ACCOUNT_COLOR_SWATCHES = [
   "#06B6D4",
@@ -263,11 +263,17 @@ export function TelemetryDetailBar({
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    const parsed = Number(pctDraft);
-                    if (!Number.isFinite(parsed)) return;
-                    const clamped = Math.max(0, Math.min(100, Math.round(parsed)));
+                    const parsed = parseFiniteNumberInput(pctDraft, {
+                      min: 0,
+                      max: 100,
+                      round: true,
+                    });
+                    if (parsed === null) {
+                      onNotify("error", "请输入 0–100 的有效百分比");
+                      return;
+                    }
                     void runAction(() =>
-                      adapter.onUpdatePool?.(pool, { percentage: clamped }),
+                      adapter.onUpdatePool?.(pool, { percentage: parsed }),
                     );
                   }}
                   className={cn(
@@ -333,8 +339,11 @@ export function TelemetryDetailBar({
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  const val = Number(remDraft);
-                  if (!Number.isFinite(val) || val < 0) return;
+                  const val = parseFiniteNumberInput(remDraft, { min: 0 });
+                  if (val === null) {
+                    onNotify("error", "请输入有效的非负数值");
+                    return;
+                  }
                   void runAction(() =>
                     adapter.onUpdatePool?.(pool, { remainingValue: val }),
                   );
@@ -520,7 +529,7 @@ export function TelemetryDetailBar({
                           }
                           className={cn(
                             "flex items-center justify-center rounded-full border transition-transform cursor-pointer",
-                            isWeb ? "h-8 w-8 sm:h-5 sm:w-5" : "h-5 w-5",
+                            isWeb ? "h-10 w-10 sm:h-7 sm:w-7" : "h-5 w-5",
                             active ? "scale-110 ring-2 ring-[var(--qp-accent)]" : "",
                           )}
                           style={{

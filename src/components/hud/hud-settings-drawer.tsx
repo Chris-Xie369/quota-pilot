@@ -15,10 +15,11 @@ import {
 } from "lucide-react";
 import { cn, formatSyncAgo } from "@/lib/utils";
 import type { AccountDto, AppSettingDto } from "@/types/quota";
-import type {
-  DesktopBridgeStatus,
-  HudHostAdapter,
-  HudThemeMode,
+import {
+  parseFiniteNumberInput,
+  type DesktopBridgeStatus,
+  type HudHostAdapter,
+  type HudThemeMode,
 } from "./types";
 
 interface HudSettingsDrawerProps {
@@ -80,7 +81,7 @@ export function HudSettingsDrawer({
 
   // AGY bind & Cloud Sync drafts
   const [selectedAgyAccountId, setSelectedAgyAccountId] = React.useState(
-    bridgeStatus?.agyBoundAccountId ?? accounts[0]?.id ?? "",
+    bridgeStatus?.agyBoundAccountId ?? "",
   );
   const [cloudSyncUrl, setCloudSyncUrl] = React.useState(
     bridgeStatus?.cloudSyncUrl ?? "",
@@ -103,9 +104,13 @@ export function HudSettingsDrawer({
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
   const [confirmCleanup, setConfirmCleanup] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const wasOpenRef = React.useRef(false);
 
   React.useEffect(() => {
-    if (!open) return;
+    const opening = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!opening) return;
+
     setHotkey(bridgeStatus?.shortcut ?? "Alt+Q");
     setAutostartEnabled(Boolean(bridgeStatus?.autostartEnabled));
     setAutoRefreshEnabled(bridgeStatus?.autoRefreshEnabled ?? true);
@@ -113,16 +118,14 @@ export function HudSettingsDrawer({
     setMaxConcurrency(String(bridgeStatus?.maxConcurrency ?? 3));
     setIncludeCloudBilling(Boolean(bridgeStatus?.includeCloudBilling));
     setTrayShowRemaining(bridgeStatus?.trayShowRemaining ?? true);
-    setSelectedAgyAccountId(
-      bridgeStatus?.agyBoundAccountId ?? accounts[0]?.id ?? "",
-    );
+    setSelectedAgyAccountId(bridgeStatus?.agyBoundAccountId ?? "");
     setCloudSyncUrl(bridgeStatus?.cloudSyncUrl ?? "");
     setCloudSyncApiKey(bridgeStatus?.cloudSyncApiKey ?? "");
     setDefaultResetAlertDays(String(settings.defaultResetAlertDays));
     setBillingAlertDays(String(settings.billingAlertDays));
     setExpiringSoonHours(String(settings.expiringSoonHours));
     setConfirmCleanup(false);
-  }, [open, bridgeStatus, settings, accounts]);
+  }, [open, bridgeStatus, settings]);
 
   if (!open) return null;
 
@@ -150,8 +153,15 @@ export function HudSettingsDrawer({
 
   const handleSaveDesktopConfig = () => {
     if (!adapter.onSaveDesktopConfig) return;
-    const parsedInterval = Math.max(5, Math.min(1440, Number(intervalMinutes) || 60));
-    const parsedConcurrency = Math.max(1, Math.min(5, Number(maxConcurrency) || 3));
+    const parsedInterval =
+      parseFiniteNumberInput(intervalMinutes, {
+        min: 5,
+        max: 1440,
+        round: true,
+      }) ?? 60;
+    const parsedConcurrency =
+      parseFiniteNumberInput(maxConcurrency, { min: 1, max: 5, round: true }) ??
+      3;
     void runAction(
       "saveDesktop",
       () =>
@@ -261,10 +271,12 @@ export function HudSettingsDrawer({
                   key={opt.value}
                   type="button"
                   onClick={() => {
-                    void adapter.onChangeTheme?.(opt.value);
-                    if (isDesktop && adapter.onSaveDesktopConfig) {
-                      void adapter.onSaveDesktopConfig({ theme: opt.value });
-                    }
+                    void runAction("theme", async () => {
+                      await adapter.onChangeTheme?.(opt.value);
+                      if (isDesktop && adapter.onSaveDesktopConfig) {
+                        await adapter.onSaveDesktopConfig({ theme: opt.value });
+                      }
+                    });
                   }}
                   className={cn(
                     "rounded-md border px-2 text-[12px] font-medium transition-colors cursor-pointer",
@@ -526,7 +538,10 @@ export function HudSettingsDrawer({
                         "已备份原配置并切换至 QuotaPilot Hook",
                       )
                     }
-                    className="shrink-0 rounded bg-amber-500 px-2 py-1 text-[11px] font-semibold text-slate-950 cursor-pointer"
+                    className={cn(
+                      "shrink-0 rounded bg-amber-500 px-2 text-[11px] font-semibold text-slate-950 cursor-pointer disabled:opacity-50",
+                      btnHeight,
+                    )}
                   >
                     覆盖安装
                   </button>
@@ -743,9 +758,24 @@ export function HudSettingsDrawer({
                     "webSettings",
                     () =>
                       adapter.onSaveWebSettings?.({
-                        defaultResetAlertDays: Number(defaultResetAlertDays) || 5,
-                        billingAlertDays: Number(billingAlertDays) || 7,
-                        expiringSoonHours: Number(expiringSoonHours) || 6,
+                        defaultResetAlertDays:
+                          parseFiniteNumberInput(defaultResetAlertDays, {
+                            min: 0,
+                            max: 30,
+                            round: true,
+                          }) ?? settings.defaultResetAlertDays,
+                        billingAlertDays:
+                          parseFiniteNumberInput(billingAlertDays, {
+                            min: 0,
+                            max: 30,
+                            round: true,
+                          }) ?? settings.billingAlertDays,
+                        expiringSoonHours:
+                          parseFiniteNumberInput(expiringSoonHours, {
+                            min: 1,
+                            max: 24,
+                            round: true,
+                          }) ?? settings.expiringSoonHours,
                       }),
                     "阈值设置已更新",
                   )
@@ -948,7 +978,7 @@ export function HudSettingsDrawer({
               <button
                 type="button"
                 disabled={busyAction !== null}
-                onClick={() => void adapter.onLock?.()}
+                onClick={() => void runAction("lock", () => adapter.onLock?.())}
                 className={cn(
                   "ml-auto inline-flex items-center gap-1 rounded-md border border-rose-500/35 px-2.5 text-[11px] font-medium text-rose-400 hover:bg-rose-500/15 cursor-pointer disabled:opacity-50",
                   btnHeight,

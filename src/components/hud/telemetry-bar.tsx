@@ -55,8 +55,8 @@ export function TelemetryBar({
 }: TelemetryBarProps) {
   const pace = computePaceInfo(pool, now);
   const compactCountdown = formatCompactCountdown(pool.nextResetAt, now);
-  const isSnapshot = pool.lastUpdatedBy !== "api" || !accountLive;
   const isManualOnly = pool.lastUpdatedBy !== "api";
+  const isSnapshot = isManualOnly || !accountLive;
   const weekly = isWeeklyPool(pool);
   const isWeb = mode === "web";
 
@@ -78,16 +78,20 @@ export function TelemetryBar({
         ? isDark
           ? "text-amber-400"
           : "text-amber-600"
-        : isManualOnly
+        : isSnapshot
           ? "text-[var(--qp-text-muted)]"
           : "text-[var(--qp-text)]";
 
   const rightStatusText = isManualOnly
-    ? "快照"
-    : compactCountdown
-      ? `↻${compactCountdown}`
-      : isSnapshot
-        ? "快照"
+    ? pool.lastUpdatedBy === "manual"
+      ? "手动"
+      : "快照"
+    : !accountLive
+      ? compactCountdown
+        ? `快照 ${compactCountdown}`
+        : "快照"
+      : compactCountdown
+        ? `↻${compactCountdown}`
         : "—";
 
   return (
@@ -130,8 +134,8 @@ export function TelemetryBar({
       {/* Center 6px slim telemetry bar + overburn segment + 2px Pace Tick */}
       <div
         className={cn(
-          "relative h-[6px] min-w-[52px] flex-1 overflow-visible rounded-full",
-          isManualOnly && "opacity-60",
+          "relative h-[6px] min-w-[48px] flex-1 overflow-visible rounded-full",
+          isSnapshot && "opacity-60",
         )}
         style={{ backgroundColor: "var(--qp-track)" }}
       >
@@ -173,8 +177,8 @@ export function TelemetryBar({
         </span>
         <span
           className={cn(
-            "w-[50px] text-right text-[11px]",
-            isManualOnly || !compactCountdown
+            "min-w-[50px] whitespace-nowrap text-right text-[11px]",
+            isSnapshot || !compactCountdown
               ? "text-[var(--qp-text-muted)]"
               : "text-[var(--qp-text-secondary)]",
           )}

@@ -33,6 +33,7 @@ import { TelemetryDetailBar } from "./telemetry-detail-bar";
 import {
   filterAccountPoolsForHudTab,
   formatBillingSummary,
+  isAccountAgyLive,
   type DesktopBridgeStatus,
   type HudFilterMode,
   type HudHostAdapter,
@@ -86,8 +87,14 @@ function formatCompactCloud(pool: QuotaPoolDto | null): string | null {
   return `Cloud $${formatNumberCompact(pool.remainingValue)}`;
 }
 
-function normalizeEmail(value: string | null | undefined): string {
-  return (value ?? "").trim().toLowerCase();
+function hasNumericRemaining(pool: QuotaPoolDto | null): pool is QuotaPoolDto & {
+  remainingValue: number;
+} {
+  return (
+    pool !== null &&
+    pool.remainingValue !== null &&
+    pool.remainingValue !== undefined
+  );
 }
 
 /**
@@ -145,11 +152,14 @@ export function HudAccountRow({
     [account.pools, selectedPoolId],
   );
 
-  const activeAgyEmail = normalizeEmail(bridgeStatus?.agyActiveEmail);
-  const accountEmail = normalizeEmail(account.accountKey ?? account.emailHint);
-  const isAgyLive =
-    (Boolean(activeAgyEmail) && activeAgyEmail === accountEmail) ||
-    bridgeStatus?.agyBoundAccountId === account.id;
+  const isAgyLive = isAccountAgyLive(account, bridgeStatus);
+
+  const runSafe = (fn?: () => Promise<void> | void) => {
+    if (!fn) return;
+    void Promise.resolve(fn()).catch((err) =>
+      onNotify("error", err instanceof Error ? err.message : "操作失败"),
+    );
+  };
 
   const isRefreshingThis =
     Boolean(bridgeStatus?.collectorBusy) &&
@@ -192,7 +202,7 @@ export function HudAccountRow({
           <button
             type="button"
             disabled={Boolean(bridgeStatus?.collectorBusy)}
-            onClick={() => void adapter.onReloginAccount?.(account)}
+            onClick={() => runSafe(() => adapter.onReloginAccount?.(account))}
             title={account.lastSyncError || "登录态已过期，点击弹 Chrome 重新登录"}
             className={cn(
               "inline-flex shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50",
@@ -248,7 +258,7 @@ export function HudAccountRow({
         <button
           type="button"
           disabled={Boolean(bridgeStatus?.collectorBusy)}
-          onClick={() => void adapter.onRefreshAccount?.(account)}
+          onClick={() => runSafe(() => adapter.onRefreshAccount?.(account))}
           title="静默刷新此账号真实额度"
           className={cn(
             "inline-flex shrink-0 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--qp-text-muted)] transition-colors hover:bg-[var(--qp-surface-2)] hover:text-[var(--qp-text)] cursor-pointer disabled:opacity-50",
@@ -364,14 +374,14 @@ export function HudAccountRow({
               <div
                 className={cn(
                   "mt-1 text-[13px] font-semibold tabular-nums",
-                  creditsPool
+                  hasNumericRemaining(creditsPool)
                     ? isDark
                       ? "text-emerald-300"
                       : "text-emerald-700"
                     : "text-[var(--qp-text-muted)]",
                 )}
               >
-                {creditsPool
+                {hasNumericRemaining(creditsPool)
                   ? `${formatNumberCompact(creditsPool.remainingValue)} Cr`
                   : "—"}
               </div>
@@ -414,10 +424,10 @@ export function HudAccountRow({
                 ) : null}
               </div>
               <div className="mt-1 text-[13px] font-semibold tabular-nums text-[var(--qp-text)]">
-                {cloudPool
+                {hasNumericRemaining(cloudPool)
                   ? `$${formatNumberCompact(cloudPool.remainingValue)}`
                   : "—"}
-                {colabPool ? (
+                {hasNumericRemaining(colabPool) ? (
                   <span className="ml-1.5 text-[11px] font-normal text-[var(--qp-text-muted)]">
                     · {formatNumberCompact(colabPool.remainingValue)} CU
                   </span>
@@ -489,8 +499,8 @@ export function HudAccountRow({
                     highlight={resolvePoolHighlight(pool.id)}
                     accountLive={
                       pool.category === "antigravity"
-                        ? isAgyLive || pool.lastUpdatedBy === "api"
-                        : account.syncStatus !== "stale"
+                        ? isAgyLive
+                        : account.syncStatus === "synced"
                     }
                     onSelect={(clicked) => onSelectPool(account.id, clicked)}
                   />
@@ -522,6 +532,7 @@ export function HudAccountRow({
               title={creditsPool ? `${creditsPool.name} · 点击校准` : "暂无 AI Credits"}
               className={cn(
                 "max-w-full truncate rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors",
+                isWeb && "min-h-[40px] sm:min-h-[22px]",
                 creditsText
                   ? isDark
                     ? "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
@@ -539,6 +550,7 @@ export function HudAccountRow({
               title={cloudPool ? `${cloudPool.name} · 点击校准` : "暂无 Cloud 赠金"}
               className={cn(
                 "max-w-full truncate text-[11px] font-medium",
+                isWeb && "min-h-[40px] sm:min-h-[22px]",
                 cloudText
                   ? "text-[var(--qp-text-secondary)] hover:text-[var(--qp-text)] cursor-pointer"
                   : "text-[var(--qp-text-muted)] cursor-default",

@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   filterAccountPoolsForHudTab,
   formatBillingSummary,
+  isAccountAgyLive,
+  isHudPoolLive,
+  parseFiniteNumberInput,
   pickPilotCallouts,
+  resolveOuterRingColor,
 } from "@/components/hud/types";
 import type {
   AccountDto,
@@ -394,5 +398,143 @@ describe("pickPilotCallouts", () => {
     expect(pills.map((p) => p.sceneKey)).toEqual(["ag_gemini", "ag_claude"]);
     expect(pills[0].emailHint).toBe("alpha@gmail.com");
     expect(pills[1].emailHint).toBe("dev@gmail.com");
+  });
+});
+
+describe("isAccountAgyLive & isHudPoolLive", () => {
+  it("matches agyActiveEmail against accountKey or emailHint case-insensitively and marks other accounts non-live", () => {
+    const activeByHint = makeAccount({
+      id: "acc-1",
+      accountKey: null,
+      emailHint: " Alpha@gmail.com ",
+      syncStatus: "synced",
+    });
+    const inactiveOther = makeAccount({
+      id: "acc-2",
+      accountKey: "dev@gmail.com",
+      emailHint: "dev@gmail.com",
+      syncStatus: "synced",
+    });
+
+    const bridge = {
+      agyActiveEmail: "alpha@gmail.com",
+      agyBoundAccountId: "acc-2",
+    };
+
+    expect(isAccountAgyLive(activeByHint, bridge)).toBe(true);
+    expect(isAccountAgyLive(inactiveOther, bridge)).toBe(false);
+
+    const agPool = makePool({
+      category: "antigravity",
+      poolKey: "ag_gemini",
+      lastUpdatedBy: "api",
+    });
+    expect(isHudPoolLive(agPool, activeByHint, bridge)).toBe(true);
+    expect(isHudPoolLive(agPool, inactiveOther, bridge)).toBe(false);
+  });
+
+  it("falls back to agyBoundAccountId only when agyActiveEmail is absent and syncStatus is synced, and checks syncStatus for Gemini pools", () => {
+    const boundSynced = makeAccount({
+      id: "acc-bound",
+      syncStatus: "synced",
+    });
+    const boundNeedsLogin = makeAccount({
+      id: "acc-bound",
+      syncStatus: "needs_login",
+    });
+    const staleAccount = makeAccount({
+      id: "acc-stale",
+      syncStatus: "stale",
+    });
+
+    const agPool = makePool({
+      category: "antigravity",
+      poolKey: "ag_gemini",
+      lastUpdatedBy: "api",
+    });
+    const gemPool = makePool({
+      category: "gemini",
+      poolKey: "gemini_web",
+      lastUpdatedBy: "api",
+    });
+    const manualGemPool = makePool({
+      category: "gemini",
+      poolKey: "gemini_web",
+      lastUpdatedBy: "manual",
+    });
+
+    expect(
+      isHudPoolLive(agPool, boundSynced, {
+        agyActiveEmail: null,
+        agyBoundAccountId: "acc-bound",
+      }),
+    ).toBe(true);
+    expect(
+      isHudPoolLive(agPool, boundNeedsLogin, {
+        agyActiveEmail: null,
+        agyBoundAccountId: "acc-bound",
+      }),
+    ).toBe(false);
+
+    expect(isHudPoolLive(gemPool, boundSynced, {})).toBe(true);
+    expect(isHudPoolLive(gemPool, staleAccount, {})).toBe(false);
+    expect(isHudPoolLive(gemPool, boundNeedsLogin, {})).toBe(false);
+    expect(isHudPoolLive(manualGemPool, boundSynced, {})).toBe(false);
+  });
+});
+
+describe("parseFiniteNumberInput", () => {
+  it("preserves explicit 0 while rejecting empty, whitespace, non-numeric, and out-of-range inputs", () => {
+    expect(parseFiniteNumberInput("0", { min: 0, max: 30, round: true })).toBe(0);
+    expect(parseFiniteNumberInput(" 42.6 ", { min: 0, max: 100, round: true })).toBe(43);
+    expect(parseFiniteNumberInput("", { min: 0, max: 100 })).toBeNull();
+    expect(parseFiniteNumberInput("   ", { min: 0, max: 100 })).toBeNull();
+    expect(parseFiniteNumberInput("abc", { min: 0, max: 100 })).toBeNull();
+    expect(parseFiniteNumberInput("-1", { min: 0, max: 100 })).toBeNull();
+    expect(parseFiniteNumberInput("101", { min: 0, max: 100 })).toBeNull();
+  });
+});
+
+describe("resolveOuterRingColor", () => {
+  it("bases outer 7d ring color strictly on outerWeeklyPct rather than overall bottleneck severity", () => {
+    expect(
+      resolveOuterRingColor({
+        outerWeeklyPct: 85,
+        innerShortPct: 10,
+        bottleneckPct: 10,
+        severity: "danger",
+        hasLiveData: true,
+      }),
+    ).toBe("#10B981");
+
+    expect(
+      resolveOuterRingColor({
+        outerWeeklyPct: 25,
+        innerShortPct: 80,
+        bottleneckPct: 25,
+        severity: "warning",
+        hasLiveData: true,
+      }),
+    ).toBe("#F59E0B");
+
+    expect(
+      resolveOuterRingColor({
+        outerWeeklyPct: 15,
+        innerShortPct: 80,
+        bottleneckPct: 15,
+        severity: "danger",
+        hasLiveData: true,
+      }),
+    ).toBe("#F43F5E");
+
+    expect(
+      resolveOuterRingColor({
+        outerWeeklyPct: 100,
+        innerShortPct: 100,
+        bottleneckPct: 100,
+        severity: "healthy",
+        hasLiveData: false,
+      }),
+    ).toBe("#64748B");
   });
 });
