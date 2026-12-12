@@ -166,10 +166,17 @@ pub fn show_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
         let pinned = state.pinned.load(Ordering::Relaxed);
         let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
         let collector_status = state.collector.snapshot_state();
-        if let Ok(mut store) = state.store.lock() {
-            if let Ok(snap) = crate::build_snapshot(&mut store, &collector_status, pinned, syncing) {
-                crate::broadcast_snapshot(app, &store, &snap);
-            }
+        let snap = {
+            state
+                .store
+                .lock()
+                .ok()
+                .and_then(|mut store| {
+                    crate::build_snapshot(&mut store, &collector_status, pinned, syncing).ok()
+                })
+        };
+        if let Some(snap) = snap {
+            crate::broadcast_snapshot(app, &snap);
         }
     }
     position_popover(&window, tray_rect);

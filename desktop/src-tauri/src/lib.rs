@@ -115,10 +115,9 @@ pub(crate) fn build_snapshot(
 
 pub(crate) fn broadcast_snapshot<R: tauri::Runtime>(
     app: &AppHandle<R>,
-    store: &AppStore,
     snapshot: &HudBridgeSnapshot,
 ) {
-    tray::update_tray_status(app, &store.state, &store.config);
+    tray::update_tray_from_snapshot(app, snapshot);
     let _ = app.emit("qp://state-updated", snapshot);
 }
 
@@ -133,12 +132,14 @@ fn get_hud_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<HudBri
     let pinned = state.pinned.load(Ordering::Relaxed);
     let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "状态锁已损坏".to_string())?;
-    let snapshot = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-    tray::update_tray_status(&app, &store.state, &store.config);
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
+    };
+    tray::update_tray_from_snapshot(&app, &snapshot);
     Ok(snapshot)
 }
 
@@ -161,7 +162,7 @@ fn update_desktop_config(
     let next_hotkey;
     let next_autostart;
 
-    let snapshot = {
+    {
         let mut store = state
             .store
             .lock()
@@ -201,31 +202,38 @@ fn update_desktop_config(
         }
         next_hotkey = updated.hotkey.clone();
         next_autostart = updated.autostart_enabled;
+    };
 
-        if next_hotkey != prev_hotkey {
-            if let Err(err) = window::register_hotkey(&app, &next_hotkey) {
+    if next_hotkey != prev_hotkey {
+        if let Err(err) = window::register_hotkey(&app, &next_hotkey) {
+            if let Ok(mut store) = state.store.lock() {
                 store.config.hotkey = prev_hotkey.clone();
                 let _ = store.save_config_atomic();
-                let _ = window::register_hotkey(&app, &prev_hotkey);
-                return Err(err);
             }
+            let _ = window::register_hotkey(&app, &prev_hotkey);
+            return Err(err);
         }
-        if next_autostart != prev_autostart {
-            if let Err(err) = window::sync_autostart(&app, next_autostart) {
-                let _ = app.emit(
-                    "qp://notify",
-                    serde_json::json!({ "kind": "error", "text": err }),
-                );
-            }
+    }
+    if next_autostart != prev_autostart {
+        if let Err(err) = window::sync_autostart(&app, next_autostart) {
+            let _ = app.emit(
+                "qp://notify",
+                serde_json::json!({ "kind": "error", "text": err }),
+            );
         }
+    }
 
-        let pinned = state.pinned.load(Ordering::Relaxed);
-        let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
-        let collector_status = state.collector.snapshot_state();
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
-        snap
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
+    broadcast_snapshot(&app, &snapshot);
 
     Ok(snapshot)
 }
@@ -248,10 +256,9 @@ fn update_pool_manual(
         store
             .update_pool_calibration(&pool_id, patch, Utc::now())
             .map_err(|e| format!("更新额度池失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
-        snap
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
+    broadcast_snapshot(&app, &snapshot);
     schedule_cloud_sync(&state);
     Ok(snapshot)
 }
@@ -274,10 +281,9 @@ fn rename_account(
         store
             .rename_account(&account_id, patch, Utc::now())
             .map_err(|e| format!("更新账号失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
-        snap
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
+    broadcast_snapshot(&app, &snapshot);
     schedule_cloud_sync(&state);
     Ok(snapshot)
 }
@@ -303,9 +309,9 @@ fn delete_account(
         let became_empty = had_accounts && store.state.accounts.is_empty();
         let cloud_configured = cloud_sync::is_configured(&store.config);
         let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
         (became_empty, cloud_configured, snap)
     };
+    broadcast_snapshot(&app, &snapshot);
     if became_empty && cloud_configured {
         cloud_sync::spawn_immediate_push(app, true);
     } else {
@@ -331,10 +337,9 @@ fn reorder_accounts(
         store
             .reorder_accounts(&ordered_ids, Utc::now())
             .map_err(|e| format!("保存账号排序失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
-        snap
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
+    broadcast_snapshot(&app, &snapshot);
     schedule_cloud_sync(&state);
     Ok(snapshot)
 }
@@ -356,9 +361,9 @@ fn cleanup_manual_pools(
             .cleanup_manual_pools()
             .map_err(|e| format!("清理手动池失败: {}", e))?;
         let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
         (removed, snap)
     };
+    broadcast_snapshot(&app, &snapshot);
     if removed_count > 0 {
         schedule_cloud_sync(&state);
     }
@@ -385,10 +390,9 @@ fn dismiss_alert(
         store
             .dismiss_alert(input, Utc::now())
             .map_err(|e| format!("忽略提醒失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
-        snap
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
+    broadcast_snapshot(&app, &snapshot);
     schedule_cloud_sync(&state);
     Ok(snapshot)
 }
@@ -405,12 +409,14 @@ fn set_window_pinned(
     }
     let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "状态锁已损坏".to_string())?;
-    let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-    broadcast_snapshot(&app, &store, &snap);
+    let snap = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
+    };
+    broadcast_snapshot(&app, &snap);
     Ok(snap)
 }
 
@@ -442,10 +448,9 @@ fn import_backup_json(
         store
             .import_backup_json(&raw_json, Utc::now())
             .map_err(|e| format!("导入备份失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
-        snap
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
+    broadcast_snapshot(&app, &snapshot);
     schedule_cloud_sync(&state);
     Ok(snapshot)
 }

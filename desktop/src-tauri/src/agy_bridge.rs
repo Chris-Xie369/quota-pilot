@@ -1263,7 +1263,7 @@ pub fn spawn_inbox_watcher(app: AppHandle, tracker: InboxTracker) {
                 break;
             };
 
-            let changed = {
+            let (changed, snap_to_broadcast) = {
                 let pinned = state.pinned.load(std::sync::atomic::Ordering::Relaxed);
                 let syncing = state
                     .cloud_sync_in_flight
@@ -1276,18 +1276,20 @@ pub fn spawn_inbox_watcher(app: AppHandle, tracker: InboxTracker) {
                     ingest_inbox_file_into_store(&inbox_path, &mut store, &tracker, Utc::now())
                 {
                     if outcome.state_changed || outcome.config_changed {
-                        if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned, syncing) {
-                            broadcast_snapshot(&app, &store, &snap);
-                        }
-                        true
+                        let snap =
+                            build_snapshot(&mut store, &collector_status, pinned, syncing).ok();
+                        (true, snap)
                     } else {
-                        false
+                        (false, None)
                     }
                 } else {
-                    false
+                    (false, None)
                 }
             };
 
+            if let Some(snap) = snap_to_broadcast {
+                broadcast_snapshot(&app, &snap);
+            }
             if changed {
                 schedule_cloud_sync(&state);
             }
@@ -1311,12 +1313,14 @@ pub fn install_agy_hooks(
         .cloud_sync_in_flight
         .load(std::sync::atomic::Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "状态锁已损坏".to_string())?;
-    let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-    broadcast_snapshot(&app, &store, &snap);
+    let snap = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
+    };
+    broadcast_snapshot(&app, &snap);
     Ok(snap)
 }
 
@@ -1333,12 +1337,14 @@ pub fn uninstall_agy_hooks(
         .cloud_sync_in_flight
         .load(std::sync::atomic::Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "状态锁已损坏".to_string())?;
-    let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-    broadcast_snapshot(&app, &store, &snap);
+    let snap = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
+    };
+    broadcast_snapshot(&app, &snap);
     Ok(snap)
 }
 
@@ -1412,11 +1418,10 @@ pub fn bind_pending_agy_account(
             .save_atomic()
             .map_err(|e| format!("保存 AGY 绑定状态失败: {}", e))?;
 
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        broadcast_snapshot(&app, &store, &snap);
-        snap
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
 
+    broadcast_snapshot(&app, &snapshot);
     schedule_cloud_sync(&state);
     Ok(snapshot)
 }

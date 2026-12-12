@@ -3,7 +3,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Runtime};
 
 use crate::cdp_collector;
-use crate::models::{LocalConfig, LocalState};
+use crate::models::{HudBridgeSnapshot, LocalAccount, LocalConfig, LocalState};
 use crate::window;
 
 pub const TRAY_ID: &str = "main-tray";
@@ -74,9 +74,13 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 }
 
 pub fn compute_tray_display_pct(state: &LocalState) -> Option<i32> {
+    compute_tray_display_pct_from_accounts(&state.accounts)
+}
+
+pub fn compute_tray_display_pct_from_accounts(accounts: &[LocalAccount]) -> Option<i32> {
     let mut best_account_headroom: Option<f64> = None;
 
-    for account in &state.accounts {
+    for account in accounts {
         let mut account_bottleneck: Option<f64> = None;
         for pool in &account.pools {
             if !pool.enabled || pool.layer != "core" {
@@ -110,13 +114,25 @@ pub fn compute_tray_display_pct(state: &LocalState) -> Option<i32> {
     best_account_headroom.map(|v| v.round().clamp(0.0, 100.0) as i32)
 }
 
+pub fn update_tray_from_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &HudBridgeSnapshot) {
+    update_tray_status_from_accounts(app, &snapshot.accounts, snapshot.config.tray_show_remaining);
+}
+
 pub fn update_tray_status<R: Runtime>(app: &AppHandle<R>, state: &LocalState, config: &LocalConfig) {
+    update_tray_status_from_accounts(app, &state.accounts, config.tray_show_remaining);
+}
+
+pub fn update_tray_status_from_accounts<R: Runtime>(
+    app: &AppHandle<R>,
+    accounts: &[LocalAccount],
+    tray_show_remaining: bool,
+) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
 
-    let display_pct = compute_tray_display_pct(state);
-    let tooltip = match (state.accounts.len(), display_pct) {
+    let display_pct = compute_tray_display_pct_from_accounts(accounts);
+    let tooltip = match (accounts.len(), display_pct) {
         (0, _) => "QuotaPilot · 尚未添加 Google 账号".to_string(),
         (n, Some(pct)) => format!("QuotaPilot · {} 个账号 · 可用余量 {}%", n, pct),
         (n, None) => format!("QuotaPilot · {} 个账号", n),
@@ -125,7 +141,7 @@ pub fn update_tray_status<R: Runtime>(app: &AppHandle<R>, state: &LocalState, co
 
     #[cfg(target_os = "macos")]
     {
-        if config.tray_show_remaining {
+        if tray_show_remaining {
             if let Some(pct) = display_pct {
                 let _ = tray.set_title(Some(format!("QP {}%", pct)));
                 return;
@@ -136,6 +152,6 @@ pub fn update_tray_status<R: Runtime>(app: &AppHandle<R>, state: &LocalState, co
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = config;
+        let _ = tray_show_remaining;
     }
 }

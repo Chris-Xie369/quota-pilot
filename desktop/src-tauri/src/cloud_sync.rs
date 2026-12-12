@@ -576,10 +576,13 @@ fn emit_current_snapshot(app: &AppHandle, state: &AppState) {
     let pinned = state.pinned.load(Ordering::Relaxed);
     let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    if let Ok(mut store) = state.store.lock() {
-        if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned, syncing) {
-            broadcast_snapshot(app, &store, &snap);
-        }
+    let snap = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|mut store| build_snapshot(&mut store, &collector_status, pinned, syncing).ok());
+    if let Some(snap) = snap {
+        broadcast_snapshot(app, &snap);
     }
 }
 
@@ -590,12 +593,13 @@ fn record_sync_error_and_broadcast(
 ) {
     let pinned = state.pinned.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    if let Ok(mut store) = state.store.lock() {
+    let snap = state.store.lock().ok().and_then(|mut store| {
         store.state.last_cloud_sync_error = Some(truncate_text(err, 240));
         let _ = store.save_atomic();
-        if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned, false) {
-            broadcast_snapshot(app, &store, &snap);
-        }
+        build_snapshot(&mut store, &collector_status, pinned, false).ok()
+    });
+    if let Some(snap) = snap {
+        broadcast_snapshot(app, &snap);
     }
 }
 
@@ -659,17 +663,19 @@ async fn push_snapshot_inner(
         Ok(()) => {
             let pinned = state.pinned.load(Ordering::Relaxed);
             let collector_status = state.collector.snapshot_state();
-            let mut store = state
-                .store
-                .lock()
-                .map_err(|_| "状态锁已损坏".to_string())?;
-            store.state.last_cloud_sync_at = Some(Utc::now().to_rfc3339());
-            store.state.last_cloud_sync_error = None;
-            store
-                .save_atomic()
-                .map_err(|e| format!("保存同步状态失败: {}", e))?;
-            let snap = build_snapshot(&mut store, &collector_status, pinned, false)?;
-            broadcast_snapshot(app, &store, &snap);
+            let snap = {
+                let mut store = state
+                    .store
+                    .lock()
+                    .map_err(|_| "状态锁已损坏".to_string())?;
+                store.state.last_cloud_sync_at = Some(Utc::now().to_rfc3339());
+                store.state.last_cloud_sync_error = None;
+                store
+                    .save_atomic()
+                    .map_err(|e| format!("保存同步状态失败: {}", e))?;
+                build_snapshot(&mut store, &collector_status, pinned, false)?
+            };
+            broadcast_snapshot(app, &snap);
             Ok(Some(snap))
         }
         Err(err) => {
@@ -737,20 +743,23 @@ async fn pull_snapshot_inner(
         Ok(pulled) => {
             let pinned = state.pinned.load(Ordering::Relaxed);
             let collector_status = state.collector.snapshot_state();
-            let mut store = state
-                .store
-                .lock()
-                .map_err(|_| "状态锁已损坏".to_string())?;
-            if only_if_local_empty && !store.state.accounts.is_empty() {
-                let count = store.state.accounts.len();
-                let snap = build_snapshot(&mut store, &collector_status, pinned, false)?;
-                broadcast_snapshot(app, &store, &snap);
-                return Ok((snap, count));
-            }
-            let count = merge_pulled_cloud_state(&mut store, pulled)
-                .map_err(|e| format!("保存云端拉取状态失败: {}", e))?;
-            let snap = build_snapshot(&mut store, &collector_status, pinned, false)?;
-            broadcast_snapshot(app, &store, &snap);
+            let (snap, count) = {
+                let mut store = state
+                    .store
+                    .lock()
+                    .map_err(|_| "状态锁已损坏".to_string())?;
+                if only_if_local_empty && !store.state.accounts.is_empty() {
+                    let count = store.state.accounts.len();
+                    let snap = build_snapshot(&mut store, &collector_status, pinned, false)?;
+                    (snap, count)
+                } else {
+                    let count = merge_pulled_cloud_state(&mut store, pulled)
+                        .map_err(|e| format!("保存云端拉取状态失败: {}", e))?;
+                    let snap = build_snapshot(&mut store, &collector_status, pinned, false)?;
+                    (snap, count)
+                }
+            };
+            broadcast_snapshot(app, &snap);
             Ok((snap, count))
         }
         Err(err) => {

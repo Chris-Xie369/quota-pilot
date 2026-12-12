@@ -22,7 +22,7 @@ use crate::models::{
     BatchAccountMetaInput, BatchPoolInput, BatchSyncInput, HudBridgeSnapshot,
 };
 use crate::store::AppStore;
-use crate::{build_snapshot, schedule_cloud_sync, tray, AppState};
+use crate::{build_snapshot, schedule_cloud_sync, AppState};
 
 const PARSERS_BUNDLE_JS: &str = include_str!("../resources/parsers-bundle.js");
 
@@ -1495,11 +1495,13 @@ fn broadcast_state<R: Runtime>(app: &AppHandle<R>, ping_cloud: bool) {
         .cloud_sync_in_flight
         .load(std::sync::atomic::Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    if let Ok(mut store) = state.store.lock() {
-        if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned, syncing) {
-            tray::update_tray_status(app, &store.state, &store.config);
-            let _ = app.emit("qp://state-updated", snap);
-        }
+    let snap = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|mut store| build_snapshot(&mut store, &collector_status, pinned, syncing).ok());
+    if let Some(snap) = snap {
+        crate::broadcast_snapshot(app, &snap);
     }
     if ping_cloud {
         schedule_cloud_sync(&state);
@@ -1979,7 +1981,6 @@ fn prepare_connect_or_relogin<R: Runtime>(
             .load(std::sync::atomic::Ordering::Relaxed);
         let collector_status = state.collector.snapshot_state();
         let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        let _ = app.emit("qp://state-updated", &snap);
 
         let app_clone = app.clone();
         let runtime_clone = state.collector.clone();
@@ -2000,6 +2001,7 @@ fn prepare_connect_or_relogin<R: Runtime>(
 
         (include_cloud_billing, profile_dir, snap)
     };
+    let _ = app.emit("qp://state-updated", &snapshot);
     let _ = (include_cloud_billing, profile_dir);
 
     Ok(snapshot)
@@ -2034,9 +2036,10 @@ pub fn start_refresh_accounts<R: Runtime>(
             let syncing = state
                 .cloud_sync_in_flight
                 .load(std::sync::atomic::Ordering::Relaxed);
-            if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned, syncing) {
-                tray::update_tray_status(app, &store.state, &store.config);
-                let _ = app.emit("qp://state-updated", snap);
+            let snap = build_snapshot(&mut store, &collector_status, pinned, syncing).ok();
+            drop(store);
+            if let Some(snap) = snap {
+                crate::broadcast_snapshot(app, &snap);
             }
             return Err(msg);
         }
@@ -2094,6 +2097,7 @@ pub fn start_refresh_accounts<R: Runtime>(
         .cloud_sync_in_flight
         .load(std::sync::atomic::Ordering::Relaxed);
     let snapshot = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
+    drop(store);
     let _ = app.emit("qp://state-updated", &snapshot);
 
     let app_clone = app.clone();
@@ -2288,13 +2292,14 @@ pub fn cancel_collector(
         .cloud_sync_in_flight
         .load(std::sync::atomic::Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "状态锁已损坏".to_string())?;
-    let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-    tray::update_tray_status(&app, &store.state, &store.config);
-    let _ = app.emit("qp://state-updated", &snap);
+    let snap = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
+    };
+    crate::broadcast_snapshot(&app, &snap);
     if was_busy {
         emit_notify(&app, "info", "已取消当前采集任务");
     }
