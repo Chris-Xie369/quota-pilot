@@ -1,0 +1,43 @@
+@import "tailwindcss";
+@source "../../src/components/hud";
+
+@custom-variant dark (&:where([data-hud-theme="dark"], [data-hud-theme="dark"] *, .dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0d1119;
+    font-feature-settings: "tnum" 1;
+    user-select: none;
+  }
+
+  input,
+  textarea,
+  select {
+    user-select: text;
+  }
+}
+
+/* Subtle slim scrollbar for popover account list & settings drawer */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}

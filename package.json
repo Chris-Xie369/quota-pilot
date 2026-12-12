@@ -11,7 +11,8 @@
     "db:push": "prisma db push",
     "db:seed": "prisma db seed",
     "db:generate": "prisma generate",
-    "build:parsers": "node scripts/build-parser-bundle.mjs"
+    "build:parsers": "node scripts/build-parser-bundle.mjs",
+    "generate:icons": "node scripts/generate-desktop-icons.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

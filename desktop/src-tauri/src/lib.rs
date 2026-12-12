@@ -1,0 +1,449 @@
+pub mod models;
+pub mod store;
+pub mod tray;
+pub mod window;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_global_shortcut::ShortcutState;
+
+use crate::models::{
+    AccountRenamePatch, AlertDismissInput, DesktopBridgeStatus, DesktopConfigPatch,
+    HudBridgeSnapshot, PoolCalibrationPatch,
+};
+use crate::store::{resolve_data_dir, AppStore};
+
+pub struct AppState {
+    pub store: Arc<Mutex<AppStore>>,
+    pub cloud_sync_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    pub pinned: Arc<AtomicBool>,
+    pub last_shown_ms: Arc<AtomicU64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupManualPoolsResponse {
+    pub removed_count: usize,
+    pub snapshot: HudBridgeSnapshot,
+}
+
+fn build_snapshot(store: &mut AppStore, pinned: bool) -> Result<HudBridgeSnapshot, String> {
+    let now = Utc::now();
+    store
+        .read_state_with_resets(now)
+        .map_err(|e| format!("读取本地状态失败: {}", e))?;
+
+    let cfg = store.config.clone();
+    let state = &store.state;
+    let has_pending_agy = state.pending_agy_snapshot.is_some();
+    let pending_agy_summary = state
+        .pending_agy_snapshot
+        .as_ref()
+        .and_then(|s| s.summary.clone());
+    let agy_active_email = state
+        .pending_agy_snapshot
+        .as_ref()
+        .and_then(|s| s.email.clone());
+
+    let cloud_sync_state = if cfg.cloud_sync_url.is_empty() || cfg.cloud_sync_api_key.is_empty() {
+        "disabled".to_string()
+    } else if state.last_cloud_sync_error.is_some() {
+        "offline".to_string()
+    } else if state.last_cloud_sync_at.is_some() {
+        "synced".to_string()
+    } else {
+        "idle".to_string()
+    };
+
+    let bridge_status = DesktopBridgeStatus {
+        collector_busy: false,
+        collector_available: false,
+        refreshing_account_id: None,
+        refresh_progress_label: None,
+        pinned,
+        shortcut: cfg.hotkey.clone(),
+        autostart_enabled: cfg.autostart_enabled,
+        auto_refresh_enabled: cfg.auto_refresh_enabled,
+        interval_minutes: cfg.interval_minutes,
+        max_concurrency: cfg.max_concurrency,
+        include_cloud_billing: cfg.include_cloud_billing,
+        tray_show_remaining: cfg.tray_show_remaining,
+        agy_hooks_installed: false,
+        agy_active_email,
+        agy_bound_account_id: cfg.agy_bound_account_id.clone(),
+        has_pending_agy_snapshot: has_pending_agy,
+        pending_agy_summary,
+        agy_conflict_warning: None,
+        cloud_sync_url: cfg.cloud_sync_url.clone(),
+        cloud_sync_api_key: cfg.cloud_sync_api_key.clone(),
+        cloud_sync_api_key_set: cfg.cloud_sync_api_key_set,
+        cloud_sync_state,
+        last_cloud_sync_at: state.last_cloud_sync_at.clone(),
+        last_cloud_sync_error: state.last_cloud_sync_error.clone(),
+    };
+
+    Ok(HudBridgeSnapshot {
+        accounts: state.accounts.clone(),
+        settings: state.settings.clone(),
+        config: cfg,
+        bridge_status,
+        server_time: now.to_rfc3339(),
+    })
+}
+
+fn broadcast_snapshot(app: &AppHandle, store: &AppStore, snapshot: &HudBridgeSnapshot) {
+    tray::update_tray_status(app, &store.state, &store.config);
+    let _ = app.emit("qp://state-updated", snapshot);
+}
+
+fn schedule_cloud_sync(state: &AppState) {
+    if let Some(tx) = &state.cloud_sync_tx {
+        let _ = tx.send(());
+    }
+}
+
+#[tauri::command]
+fn get_hud_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| "状态锁已损坏".to_string())?;
+    let snapshot = build_snapshot(&mut store, pinned)?;
+    tray::update_tray_status(&app, &store.state, &store.config);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn update_desktop_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    patch: DesktopConfigPatch,
+) -> Result<HudBridgeSnapshot, String> {
+    let prev_hotkey;
+    let prev_autostart;
+    let next_hotkey;
+    let next_autostart;
+
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        prev_hotkey = store.config.hotkey.clone();
+        prev_autostart = store.config.autostart_enabled;
+
+        let updated = store
+            .update_config(patch)
+            .map_err(|e| format!("保存桌面配置失败: {}", e))?;
+        next_hotkey = updated.hotkey.clone();
+        next_autostart = updated.autostart_enabled;
+
+        if next_hotkey != prev_hotkey {
+            if let Err(err) = window::register_hotkey(&app, &next_hotkey) {
+                store.config.hotkey = prev_hotkey.clone();
+                let _ = store.save_config_atomic();
+                let _ = window::register_hotkey(&app, &prev_hotkey);
+                return Err(err);
+            }
+        }
+        if next_autostart != prev_autostart {
+            if let Err(err) = window::sync_autostart(&app, next_autostart) {
+                let _ = app.emit(
+                    "qp://notify",
+                    serde_json::json!({ "kind": "error", "text": err }),
+                );
+            }
+        }
+
+        let pinned = state.pinned.load(Ordering::Relaxed);
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        snap
+    };
+
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn update_pool_manual(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pool_id: String,
+    patch: PoolCalibrationPatch,
+) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        store
+            .update_pool_calibration(&pool_id, patch, Utc::now())
+            .map_err(|e| format!("更新额度池失败: {}", e))?;
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        snap
+    };
+    schedule_cloud_sync(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn rename_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    patch: AccountRenamePatch,
+) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        store
+            .rename_account(&account_id, patch, Utc::now())
+            .map_err(|e| format!("更新账号失败: {}", e))?;
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        snap
+    };
+    schedule_cloud_sync(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn delete_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        store
+            .delete_account(&account_id)
+            .map_err(|e| format!("删除账号失败: {}", e))?;
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        snap
+    };
+    schedule_cloud_sync(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn reorder_accounts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ordered_ids: Vec<String>,
+) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        store
+            .reorder_accounts(&ordered_ids, Utc::now())
+            .map_err(|e| format!("保存账号排序失败: {}", e))?;
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        snap
+    };
+    schedule_cloud_sync(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn cleanup_manual_pools(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CleanupManualPoolsResponse, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let (removed_count, snapshot) = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        let removed = store
+            .cleanup_manual_pools()
+            .map_err(|e| format!("清理手动池失败: {}", e))?;
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        (removed, snap)
+    };
+    if removed_count > 0 {
+        schedule_cloud_sync(&state);
+    }
+    Ok(CleanupManualPoolsResponse {
+        removed_count,
+        snapshot,
+    })
+}
+
+#[tauri::command]
+fn dismiss_alert(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: AlertDismissInput,
+) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        store
+            .dismiss_alert(input, Utc::now())
+            .map_err(|e| format!("忽略提醒失败: {}", e))?;
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        snap
+    };
+    schedule_cloud_sync(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn set_window_pinned(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pinned: bool,
+) -> Result<HudBridgeSnapshot, String> {
+    state.pinned.store(pinned, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_always_on_top(true);
+    }
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| "状态锁已损坏".to_string())?;
+    let snap = build_snapshot(&mut store, pinned)?;
+    broadcast_snapshot(&app, &store, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn export_backup_json(state: State<'_, AppState>) -> Result<String, String> {
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| "状态锁已损坏".to_string())?;
+    store
+        .export_backup_json(Utc::now())
+        .map_err(|e| format!("导出备份失败: {}", e))
+}
+
+#[tauri::command]
+fn import_backup_json(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    raw_json: String,
+) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        store
+            .import_backup_json(&raw_json, Utc::now())
+            .map_err(|e| format!("导入备份失败: {}", e))?;
+        let snap = build_snapshot(&mut store, pinned)?;
+        broadcast_snapshot(&app, &store, &snap);
+        snap
+    };
+    schedule_cloud_sync(&state);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn hide_popover(app: AppHandle) {
+    window::hide_popover(&app);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            window::show_popover(app, None);
+        }))
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        window::toggle_popover(app, None);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let data_dir = resolve_data_dir();
+            let store = AppStore::load_from_dir(&data_dir)?;
+            let initial_hotkey = store.config.hotkey.clone();
+            let initial_autostart = store.config.autostart_enabled;
+            let initial_state = store.state.clone();
+            let initial_config = store.config.clone();
+
+            app.manage(AppState {
+                store: Arc::new(Mutex::new(store)),
+                cloud_sync_tx: None,
+                pinned: Arc::new(AtomicBool::new(false)),
+                last_shown_ms: Arc::new(AtomicU64::new(0)),
+            });
+
+            tray::setup_tray(app.handle())?;
+            tray::update_tray_status(app.handle(), &initial_state, &initial_config);
+
+            if !initial_hotkey.is_empty() {
+                if let Err(err) = window::register_hotkey(app.handle(), &initial_hotkey) {
+                    let _ = app.emit(
+                        "qp://notify",
+                        serde_json::json!({ "kind": "error", "text": err }),
+                    );
+                }
+            }
+
+            if initial_autostart {
+                let _ = window::sync_autostart(app.handle(), true);
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::Focused(false) = event {
+                    window::handle_focus_lost(window.app_handle());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_hud_snapshot,
+            update_desktop_config,
+            update_pool_manual,
+            rename_account,
+            delete_account,
+            reorder_accounts,
+            cleanup_manual_pools,
+            dismiss_alert,
+            set_window_pinned,
+            export_backup_json,
+            import_backup_json,
+            hide_popover,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running QuotaPilot desktop application");
+}

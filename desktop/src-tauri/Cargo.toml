@@ -1,0 +1,28 @@
+[package]
+name = "quotapilot-desktop"
+version = "0.1.0"
+description = "QuotaPilot (额度领航) Desktop Tray Popover & Telemetry HUD"
+authors = ["QuotaPilot"]
+edition = "2021"
+
+[lib]
+name = "quotapilot_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
