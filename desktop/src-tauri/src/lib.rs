@@ -1,3 +1,4 @@
+pub mod agy_bridge;
 pub mod cdp_collector;
 pub mod models;
 pub mod store;
@@ -52,10 +53,13 @@ pub(crate) fn build_snapshot(
         .pending_agy_snapshot
         .as_ref()
         .and_then(|s| s.summary.clone());
-    let agy_active_email = state
-        .pending_agy_snapshot
-        .as_ref()
-        .and_then(|s| s.email.clone());
+    let agy_active_email = state.active_agy_email.clone().or_else(|| {
+        state
+            .pending_agy_snapshot
+            .as_ref()
+            .and_then(|s| s.email.clone())
+    });
+    let hook_inspect = agy_bridge::inspect_current_hooks_status();
 
     let cloud_sync_state = if cfg.cloud_sync_url.is_empty() || cfg.cloud_sync_api_key.is_empty() {
         "disabled".to_string()
@@ -80,12 +84,12 @@ pub(crate) fn build_snapshot(
         max_concurrency: cfg.max_concurrency,
         include_cloud_billing: cfg.include_cloud_billing,
         tray_show_remaining: cfg.tray_show_remaining,
-        agy_hooks_installed: false,
+        agy_hooks_installed: hook_inspect.installed,
         agy_active_email,
         agy_bound_account_id: cfg.agy_bound_account_id.clone(),
         has_pending_agy_snapshot: has_pending_agy,
         pending_agy_summary,
-        agy_conflict_warning: None,
+        agy_conflict_warning: hook_inspect.conflict_warning,
         cloud_sync_url: cfg.cloud_sync_url.clone(),
         cloud_sync_api_key: cfg.cloud_sync_api_key.clone(),
         cloud_sync_api_key_set: cfg.cloud_sync_api_key_set,
@@ -103,7 +107,7 @@ pub(crate) fn build_snapshot(
     })
 }
 
-fn broadcast_snapshot(app: &AppHandle, store: &AppStore, snapshot: &HudBridgeSnapshot) {
+pub(crate) fn broadcast_snapshot(app: &AppHandle, store: &AppStore, snapshot: &HudBridgeSnapshot) {
     tray::update_tray_status(app, &store.state, &store.config);
     let _ = app.emit("qp://state-updated", snapshot);
 }
@@ -145,10 +149,25 @@ fn update_desktop_config(
             .map_err(|_| "状态锁已损坏".to_string())?;
         prev_hotkey = store.config.hotkey.clone();
         prev_autostart = store.config.autostart_enabled;
+        let bound_patch_supplied = patch.agy_bound_account_id.is_some();
 
         let updated = store
             .update_config(patch)
             .map_err(|e| format!("保存桌面配置失败: {}", e))?;
+        if bound_patch_supplied {
+            let next_active_email = updated.agy_bound_account_id.as_deref().and_then(|id| {
+                store
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == id)
+                    .and_then(agy_bridge::account_identity_email)
+            });
+            if store.state.active_agy_email != next_active_email {
+                store.state.active_agy_email = next_active_email;
+                let _ = store.save_atomic();
+            }
+        }
         next_hotkey = updated.hotkey.clone();
         next_autostart = updated.autostart_enabled;
 
@@ -415,7 +434,9 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let data_dir = resolve_data_dir();
-            let store = AppStore::load_from_dir(&data_dir)?;
+            let mut store = AppStore::load_from_dir(&data_dir)?;
+            let inbox_tracker = agy_bridge::InboxTracker::new();
+            let _ = agy_bridge::ingest_inbox_on_boot(&mut store, &inbox_tracker);
             let initial_hotkey = store.config.hotkey.clone();
             let initial_autostart = store.config.autostart_enabled;
             let initial_state = store.state.clone();
@@ -432,6 +453,7 @@ pub fn run() {
 
             tray::setup_tray(app.handle())?;
             tray::update_tray_status(app.handle(), &initial_state, &initial_config);
+            agy_bridge::spawn_inbox_watcher(app.handle().clone(), inbox_tracker);
             cdp_collector::spawn_background_scheduler(app.handle().clone());
             cdp_collector::bootstrap_unmapped_profiles(app.handle().clone());
 
@@ -476,6 +498,10 @@ pub fn run() {
             cdp_collector::refresh_accounts,
             cdp_collector::cancel_collector,
             cdp_collector::get_collector_runtime_state,
+            agy_bridge::install_agy_hooks,
+            agy_bridge::uninstall_agy_hooks,
+            agy_bridge::bind_pending_agy_account,
+            agy_bridge::get_agy_bridge_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuotaPilot desktop application");

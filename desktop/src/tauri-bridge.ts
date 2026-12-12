@@ -45,6 +45,15 @@ export interface CollectorRuntimeState {
   lastError: string | null;
 }
 
+export interface AgyBridgeStatus {
+  agyHooksInstalled: boolean;
+  agyActiveEmail: string | null;
+  agyBoundAccountId: string | null;
+  hasPendingAgySnapshot: boolean;
+  pendingAgySummary: string | null;
+  agyConflictWarning: string | null;
+}
+
 export interface DismissAlertInput {
   kind: AlertItem["kind"];
   accountId: string;
@@ -190,6 +199,30 @@ export async function cancelCollector(): Promise<HudBridgeSnapshot> {
 
 export async function getCollectorRuntimeState(): Promise<CollectorRuntimeState> {
   return invokeTauri<CollectorRuntimeState>("get_collector_runtime_state");
+}
+
+export async function installAgyHooks(
+  forceReplace = false,
+): Promise<HudBridgeSnapshot> {
+  return invokeTauri<HudBridgeSnapshot>("install_agy_hooks", {
+    forceReplace,
+  });
+}
+
+export async function uninstallAgyHooks(): Promise<HudBridgeSnapshot> {
+  return invokeTauri<HudBridgeSnapshot>("uninstall_agy_hooks");
+}
+
+export async function bindPendingAgyAccount(
+  accountId: string,
+): Promise<HudBridgeSnapshot> {
+  return invokeTauri<HudBridgeSnapshot>("bind_pending_agy_account", {
+    accountId,
+  });
+}
+
+export async function getAgyBridgeStatus(): Promise<AgyBridgeStatus> {
+  return invokeTauri<AgyBridgeStatus>("get_agy_bridge_status");
 }
 
 export async function hidePopover(): Promise<void> {

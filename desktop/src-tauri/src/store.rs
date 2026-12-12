@@ -365,7 +365,11 @@ pub fn apply_due_resets(state: &mut LocalState, now: DateTime<Utc>) -> usize {
     reset_count
 }
 
-fn write_atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+fn write_atomic_json_with_sync<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    sync_disk: bool,
+) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -382,7 +386,9 @@ fn write_atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> 
         let mut file = fs::File::create(&tmp_path)
             .with_context(|| format!("failed creating temp file {:?}", tmp_path))?;
         file.write_all(json.as_bytes())?;
-        file.sync_all()?;
+        if sync_disk {
+            file.sync_all()?;
+        }
     }
 
     if let Err(err) = fs::rename(&tmp_path, path) {
@@ -391,6 +397,14 @@ fn write_atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> 
     }
 
     Ok(())
+}
+
+pub(crate) fn write_atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_atomic_json_with_sync(path, value, true)
+}
+
+pub(crate) fn write_atomic_json_fast<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_atomic_json_with_sync(path, value, false)
 }
 
 fn backup_corrupt_file(path: &Path) {
@@ -752,159 +766,7 @@ impl AppStore {
         account_id_hint: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<LocalAccount> {
-        apply_due_resets(&mut self.state, now);
-
-        let normalized_key = input.account_key.trim().to_lowercase();
-        if normalized_key.is_empty() {
-            bail!("accountKey 不能为空");
-        }
-
-        let now_iso = now.to_rfc3339();
-        let sync_status = input
-            .sync_status
-            .clone()
-            .unwrap_or_else(|| "synced".to_string());
-
-        let found_idx = account_id_hint
-            .and_then(|hint| self.state.accounts.iter().position(|a| a.id == hint))
-            .or_else(|| {
-                self.state
-                    .accounts
-                    .iter()
-                    .position(|a| a.account_key.as_deref() == Some(normalized_key.as_str()))
-            })
-            .or_else(|| {
-                self.state.accounts.iter().position(|a| {
-                    a.account_key.is_none()
-                        && a.email_hint
-                            .as_deref()
-                            .map(|e| e.trim().to_lowercase() == normalized_key)
-                            .unwrap_or(false)
-                })
-            });
-
-        let can_upgrade_key = if let Some(idx) = found_idx {
-            let acc = &self.state.accounts[idx];
-            let has_synthetic = acc
-                .account_key
-                .as_deref()
-                .map(|k| k.starts_with("account:"))
-                .unwrap_or(true);
-            has_synthetic
-                && !normalized_key.starts_with("account:")
-                && !self.state.accounts.iter().enumerate().any(|(i, other)| {
-                    i != idx && other.account_key.as_deref() == Some(normalized_key.as_str())
-                })
-        } else {
-            false
-        };
-
-        let account_idx = if let Some(idx) = found_idx {
-            let acc = &mut self.state.accounts[idx];
-            if can_upgrade_key {
-                acc.account_key = Some(normalized_key.clone());
-            }
-            if let Some(meta) = &input.account {
-                if let Some(v) = &meta.email_hint {
-                    acc.email_hint = Some(v.clone());
-                }
-                if let Some(v) = &meta.chrome_profile {
-                    acc.chrome_profile = Some(v.clone());
-                }
-                if let Some(v) = &meta.plan_tier {
-                    acc.plan_tier = v.clone();
-                }
-                if let Some(v) = &meta.billing_provider {
-                    acc.billing_provider = Some(v.clone());
-                }
-                if let Some(v) = meta.monthly_cost {
-                    acc.monthly_cost = Some(v);
-                }
-                if let Some(v) = &meta.currency {
-                    acc.currency = Some(v.clone());
-                }
-                if let Some(v) = meta.billing_day {
-                    acc.billing_day = Some(v);
-                }
-            }
-            if sync_status == "synced" {
-                acc.last_synced_at = Some(now_iso.clone());
-            }
-            acc.sync_status = sync_status.clone();
-            acc.last_sync_error = input.sync_error.clone();
-            acc.updated_at = now_iso.clone();
-            idx
-        } else {
-            let next_sort = self
-                .state
-                .accounts
-                .iter()
-                .map(|a| a.sort_order)
-                .max()
-                .unwrap_or(-1)
-                + 1;
-            let color_tag =
-                DEFAULT_COLOR_CYCLE[(next_sort.max(0) as usize) % DEFAULT_COLOR_CYCLE.len()];
-            let meta = input.account.as_ref();
-            let default_name = meta
-                .and_then(|m| m.default_name.clone())
-                .unwrap_or_else(|| {
-                    normalized_key
-                        .split('@')
-                        .next()
-                        .unwrap_or(&normalized_key)
-                        .to_string()
-                });
-            let new_id = account_id_hint
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| Uuid::new_v4().to_string());
-            let new_acc = LocalAccount {
-                id: new_id,
-                account_key: Some(normalized_key.clone()),
-                name: default_name,
-                email_hint: meta.and_then(|m| m.email_hint.clone()),
-                chrome_profile: meta.and_then(|m| m.chrome_profile.clone()),
-                color_tag: color_tag.to_string(),
-                plan_tier: meta
-                    .and_then(|m| m.plan_tier.clone())
-                    .unwrap_or_else(|| "AI Pro".to_string()),
-                ecosystem_tags: Vec::new(),
-                billing_day: meta.and_then(|m| m.billing_day),
-                monthly_cost: meta.and_then(|m| m.monthly_cost),
-                currency: Some(
-                    meta.and_then(|m| m.currency.clone())
-                        .unwrap_or_else(|| "USD".to_string()),
-                ),
-                billing_provider: meta.and_then(|m| m.billing_provider.clone()),
-                billing_alert_dismissed_cycle: None,
-                last_synced_at: if sync_status == "synced" {
-                    Some(now_iso.clone())
-                } else {
-                    None
-                },
-                sync_status,
-                last_sync_error: input.sync_error.clone(),
-                sort_order: next_sort,
-                created_at: now_iso.clone(),
-                updated_at: now_iso.clone(),
-                pools: Vec::new(),
-            };
-            self.state.accounts.push(new_acc);
-            self.state.accounts.len() - 1
-        };
-
-        let acc = &mut self.state.accounts[account_idx];
-        let account_id = acc.id.clone();
-        let mut max_sort = acc.pools.iter().map(|p| p.sort_order).max().unwrap_or(-1);
-
-        for pool_in in input.pools {
-            upsert_pool_in_account(acc, &account_id, pool_in, &mut max_sort, now, &now_iso);
-        }
-
-        acc.pools.sort_by_key(|p| p.sort_order);
-        let result = acc.clone();
+        let result = apply_batch_sync_to_state(&mut self.state, input, account_id_hint, now)?;
         self.save_atomic()?;
         Ok(result)
     }
@@ -961,14 +823,51 @@ impl AppStore {
 
     pub fn delete_account(&mut self, account_id: &str) -> Result<()> {
         apply_due_resets(&mut self.state, Utc::now());
-        let before = self.state.accounts.len();
-        self.state.accounts.retain(|a| a.id != account_id);
-        if self.state.accounts.len() == before {
+        let removed_acc = self
+            .state
+            .accounts
+            .iter()
+            .find(|a| a.id == account_id)
+            .cloned();
+        let Some(removed) = removed_acc else {
             bail!("账号不存在: {}", account_id);
-        }
+        };
+        self.state.accounts.retain(|a| a.id != account_id);
         for (idx, acc) in self.state.accounts.iter_mut().enumerate() {
             acc.sort_order = idx as i32;
         }
+
+        if self.config.agy_bound_account_id.as_deref() == Some(account_id) {
+            self.config.agy_bound_account_id = None;
+            self.save_config_atomic()?;
+        }
+
+        if let Some(active_email) = self.state.active_agy_email.as_deref() {
+            let matches_removed = removed
+                .account_key
+                .as_deref()
+                .map(|k| k.trim().eq_ignore_ascii_case(active_email))
+                .unwrap_or(false)
+                || removed
+                    .email_hint
+                    .as_deref()
+                    .map(|e| e.trim().eq_ignore_ascii_case(active_email))
+                    .unwrap_or(false);
+            let still_exists = self.state.accounts.iter().any(|a| {
+                a.account_key
+                    .as_deref()
+                    .map(|k| k.trim().eq_ignore_ascii_case(active_email))
+                    .unwrap_or(false)
+                    || a.email_hint
+                        .as_deref()
+                        .map(|e| e.trim().eq_ignore_ascii_case(active_email))
+                        .unwrap_or(false)
+            });
+            if matches_removed && !still_exists {
+                self.state.active_agy_email = None;
+            }
+        }
+
         self.save_atomic()?;
         let profile_dir = self.account_profile_dir(account_id);
         if profile_dir.exists() {
@@ -1216,6 +1115,166 @@ impl AppStore {
         self.save_atomic()?;
         Ok(())
     }
+}
+
+pub(crate) fn apply_batch_sync_to_state(
+    state: &mut LocalState,
+    input: BatchSyncInput,
+    account_id_hint: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<LocalAccount> {
+    apply_due_resets(state, now);
+
+    let normalized_key = input.account_key.trim().to_lowercase();
+    if normalized_key.is_empty() {
+        bail!("accountKey 不能为空");
+    }
+
+    let now_iso = now.to_rfc3339();
+    let sync_status = input
+        .sync_status
+        .clone()
+        .unwrap_or_else(|| "synced".to_string());
+
+    let found_idx = account_id_hint
+        .and_then(|hint| state.accounts.iter().position(|a| a.id == hint))
+        .or_else(|| {
+            state
+                .accounts
+                .iter()
+                .position(|a| a.account_key.as_deref() == Some(normalized_key.as_str()))
+        })
+        .or_else(|| {
+            state.accounts.iter().position(|a| {
+                a.account_key.is_none()
+                    && a.email_hint
+                        .as_deref()
+                        .map(|e| e.trim().to_lowercase() == normalized_key)
+                        .unwrap_or(false)
+            })
+        });
+
+    let can_upgrade_key = if let Some(idx) = found_idx {
+        let acc = &state.accounts[idx];
+        let has_synthetic = acc
+            .account_key
+            .as_deref()
+            .map(|k| k.starts_with("account:"))
+            .unwrap_or(true);
+        has_synthetic
+            && !normalized_key.starts_with("account:")
+            && !state.accounts.iter().enumerate().any(|(i, other)| {
+                i != idx && other.account_key.as_deref() == Some(normalized_key.as_str())
+            })
+    } else {
+        false
+    };
+
+    let account_idx = if let Some(idx) = found_idx {
+        let acc = &mut state.accounts[idx];
+        if can_upgrade_key {
+            acc.account_key = Some(normalized_key.clone());
+        }
+        if let Some(meta) = &input.account {
+            if let Some(v) = &meta.email_hint {
+                acc.email_hint = Some(v.clone());
+            }
+            if let Some(v) = &meta.chrome_profile {
+                acc.chrome_profile = Some(v.clone());
+            }
+            if let Some(v) = &meta.plan_tier {
+                acc.plan_tier = v.clone();
+            }
+            if let Some(v) = &meta.billing_provider {
+                acc.billing_provider = Some(v.clone());
+            }
+            if let Some(v) = meta.monthly_cost {
+                acc.monthly_cost = Some(v);
+            }
+            if let Some(v) = &meta.currency {
+                acc.currency = Some(v.clone());
+            }
+            if let Some(v) = meta.billing_day {
+                acc.billing_day = Some(v);
+            }
+        }
+        if sync_status == "synced" {
+            acc.last_synced_at = Some(now_iso.clone());
+        }
+        acc.sync_status = sync_status.clone();
+        acc.last_sync_error = input.sync_error.clone();
+        acc.updated_at = now_iso.clone();
+        idx
+    } else {
+        let next_sort = state
+            .accounts
+            .iter()
+            .map(|a| a.sort_order)
+            .max()
+            .unwrap_or(-1)
+            + 1;
+        let color_tag =
+            DEFAULT_COLOR_CYCLE[(next_sort.max(0) as usize) % DEFAULT_COLOR_CYCLE.len()];
+        let meta = input.account.as_ref();
+        let default_name = meta
+            .and_then(|m| m.default_name.clone())
+            .unwrap_or_else(|| {
+                normalized_key
+                    .split('@')
+                    .next()
+                    .unwrap_or(&normalized_key)
+                    .to_string()
+            });
+        let new_id = account_id_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let new_acc = LocalAccount {
+            id: new_id,
+            account_key: Some(normalized_key.clone()),
+            name: default_name,
+            email_hint: meta.and_then(|m| m.email_hint.clone()),
+            chrome_profile: meta.and_then(|m| m.chrome_profile.clone()),
+            color_tag: color_tag.to_string(),
+            plan_tier: meta
+                .and_then(|m| m.plan_tier.clone())
+                .unwrap_or_else(|| "AI Pro".to_string()),
+            ecosystem_tags: Vec::new(),
+            billing_day: meta.and_then(|m| m.billing_day),
+            monthly_cost: meta.and_then(|m| m.monthly_cost),
+            currency: Some(
+                meta.and_then(|m| m.currency.clone())
+                    .unwrap_or_else(|| "USD".to_string()),
+            ),
+            billing_provider: meta.and_then(|m| m.billing_provider.clone()),
+            billing_alert_dismissed_cycle: None,
+            last_synced_at: if sync_status == "synced" {
+                Some(now_iso.clone())
+            } else {
+                None
+            },
+            sync_status,
+            last_sync_error: input.sync_error.clone(),
+            sort_order: next_sort,
+            created_at: now_iso.clone(),
+            updated_at: now_iso.clone(),
+            pools: Vec::new(),
+        };
+        state.accounts.push(new_acc);
+        state.accounts.len() - 1
+    };
+
+    let acc = &mut state.accounts[account_idx];
+    let account_id = acc.id.clone();
+    let mut max_sort = acc.pools.iter().map(|p| p.sort_order).max().unwrap_or(-1);
+
+    for pool_in in input.pools {
+        upsert_pool_in_account(acc, &account_id, pool_in, &mut max_sort, now, &now_iso);
+    }
+
+    acc.pools.sort_by_key(|p| p.sort_order);
+    Ok(acc.clone())
 }
 
 fn upsert_pool_in_account(

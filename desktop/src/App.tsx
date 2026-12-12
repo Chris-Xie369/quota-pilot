@@ -20,6 +20,7 @@ import type {
   QuotaStatus,
 } from "@/types/quota";
 import {
+  bindPendingAgyAccount,
   cleanupManualPools,
   connectGoogleAccount,
   deleteAccount,
@@ -28,6 +29,7 @@ import {
   getHudSnapshot,
   hidePopover,
   importBackupJson,
+  installAgyHooks,
   onDesktopNotify,
   onStateUpdated,
   refreshAccounts,
@@ -36,6 +38,7 @@ import {
   reorderAccounts,
   resizePopoverWindow,
   setWindowPinned,
+  uninstallAgyHooks,
   updateDesktopConfig,
   updatePoolManual,
   type DesktopNotifyPayload,
@@ -80,6 +83,12 @@ function createFallbackSnapshot(): HudBridgeSnapshot {
       maxConcurrency: 3,
       includeCloudBilling: false,
       trayShowRemaining: true,
+      agyHooksInstalled: false,
+      agyActiveEmail: null,
+      agyBoundAccountId: null,
+      hasPendingAgySnapshot: false,
+      pendingAgySummary: null,
+      agyConflictWarning: null,
       cloudSyncState: "disabled",
     },
     serverTime: nowIso,
@@ -470,6 +479,21 @@ export function App() {
           ...prev,
           config: { ...prev.config, theme },
         }));
+      },
+
+      onInstallAgyHooks: async (forceReplace?: boolean) => {
+        const next = await installAgyHooks(Boolean(forceReplace));
+        applySnapshot(next);
+      },
+
+      onUninstallAgyHooks: async () => {
+        const next = await uninstallAgyHooks();
+        applySnapshot(next);
+      },
+
+      onBindPendingAgy: async (accountId: string) => {
+        const next = await bindPendingAgyAccount(accountId);
+        applySnapshot(next);
       },
 
       onSaveDesktopConfig: async (patch) => {

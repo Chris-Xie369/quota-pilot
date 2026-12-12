@@ -170,6 +170,8 @@ impl Default for LocalSettings {
 #[serde(rename_all = "camelCase")]
 pub struct AgyInboxPayload {
     pub email: Option<String>,
+    #[serde(default)]
+    pub plan_tier: Option<String>,
     pub summary: Option<String>,
     pub captured_at: String,
     #[serde(default)]
@@ -187,6 +189,8 @@ pub struct LocalState {
     #[serde(default)]
     pub settings: LocalSettings,
     #[serde(default)]
+    pub active_agy_email: Option<String>,
+    #[serde(default)]
     pub pending_agy_snapshot: Option<AgyInboxPayload>,
     #[serde(default)]
     pub last_cloud_sync_at: Option<String>,
@@ -200,6 +204,7 @@ impl Default for LocalState {
             schema_version: default_schema_version(),
             accounts: Vec::new(),
             settings: LocalSettings::default(),
+            active_agy_email: None,
             pending_agy_snapshot: None,
             last_cloud_sync_at: None,
             last_cloud_sync_error: None,
