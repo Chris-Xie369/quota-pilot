@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountRenamePatch,
@@ -58,47 +58,86 @@ export function isTauriRuntime(): boolean {
   );
 }
 
+function normalizeTauriError(err: unknown): Error {
+  if (err instanceof Error) return err;
+  if (typeof err === "string") {
+    const trimmed = err.trim();
+    return new Error(trimmed || "桌面端调用失败");
+  }
+  if (err && typeof err === "object" && "message" in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) {
+      return new Error(msg.trim());
+    }
+  }
+  if (err != null) {
+    try {
+      const serialized = JSON.stringify(err);
+      if (serialized && serialized !== "{}" && serialized !== "null") {
+        return new Error(serialized);
+      }
+    } catch {
+      // Ignore non-serializable objects
+    }
+  }
+  return new Error("桌面端调用失败");
+}
+
+async function invokeTauri<T>(cmd: string, args?: InvokeArgs): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw normalizeTauriError(err);
+  }
+}
+
 export async function getHudSnapshot(): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("get_hud_snapshot");
+  return invokeTauri<HudBridgeSnapshot>("get_hud_snapshot");
 }
 
 export async function updateDesktopConfig(
   patch: DesktopConfigPatch,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("update_desktop_config", { patch });
+  return invokeTauri<HudBridgeSnapshot>("update_desktop_config", { patch });
 }
 
 export async function updatePoolManual(
   poolId: string,
   patch: PoolCalibrationPatch,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("update_pool_manual", { poolId, patch });
+  return invokeTauri<HudBridgeSnapshot>("update_pool_manual", {
+    poolId,
+    patch,
+  });
 }
 
 export async function renameAccount(
   accountId: string,
   patch: AccountRenamePatch,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("rename_account", { accountId, patch });
+  return invokeTauri<HudBridgeSnapshot>("rename_account", {
+    accountId,
+    patch,
+  });
 }
 
 export async function deleteAccount(
   accountId: string,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("delete_account", { accountId });
+  return invokeTauri<HudBridgeSnapshot>("delete_account", { accountId });
 }
 
 export async function reorderAccounts(
   orderedIds: string[],
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("reorder_accounts", { orderedIds });
+  return invokeTauri<HudBridgeSnapshot>("reorder_accounts", { orderedIds });
 }
 
 export async function cleanupManualPools(): Promise<{
   removedCount: number;
   snapshot: HudBridgeSnapshot;
 }> {
-  return invoke<{ removedCount: number; snapshot: HudBridgeSnapshot }>(
+  return invokeTauri<{ removedCount: number; snapshot: HudBridgeSnapshot }>(
     "cleanup_manual_pools",
   );
 }
@@ -106,61 +145,63 @@ export async function cleanupManualPools(): Promise<{
 export async function dismissAlert(
   input: DismissAlertInput,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("dismiss_alert", { input });
+  return invokeTauri<HudBridgeSnapshot>("dismiss_alert", { input });
 }
 
 export async function setWindowPinned(
   pinned: boolean,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("set_window_pinned", { pinned });
+  return invokeTauri<HudBridgeSnapshot>("set_window_pinned", { pinned });
 }
 
 export async function exportBackupJson(): Promise<string> {
-  return invoke<string>("export_backup_json");
+  return invokeTauri<string>("export_backup_json");
 }
 
 export async function importBackupJson(
   rawJson: string,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("import_backup_json", { rawJson });
+  return invokeTauri<HudBridgeSnapshot>("import_backup_json", { rawJson });
 }
 
 export async function connectGoogleAccount(): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("connect_google_account");
+  return invokeTauri<HudBridgeSnapshot>("connect_google_account");
 }
 
 export async function reloginGoogleAccount(
   accountId: string,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("relogin_google_account", { accountId });
+  return invokeTauri<HudBridgeSnapshot>("relogin_google_account", {
+    accountId,
+  });
 }
 
 export async function refreshAccounts(
   accountId?: string | null,
 ): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("refresh_accounts", {
+  return invokeTauri<HudBridgeSnapshot>("refresh_accounts", {
     accountId: accountId ?? null,
   });
 }
 
 export async function cancelCollector(): Promise<HudBridgeSnapshot> {
-  return invoke<HudBridgeSnapshot>("cancel_collector");
+  return invokeTauri<HudBridgeSnapshot>("cancel_collector");
 }
 
 export async function getCollectorRuntimeState(): Promise<CollectorRuntimeState> {
-  return invoke<CollectorRuntimeState>("get_collector_runtime_state");
+  return invokeTauri<CollectorRuntimeState>("get_collector_runtime_state");
 }
 
 export async function hidePopover(): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke<void>("hide_popover");
+  await invokeTauri<void>("hide_popover");
 }
 
 export async function resizePopoverWindow(height: number): Promise<void> {
   if (!isTauriRuntime()) return;
   const clamped = Math.max(360, Math.min(540, Math.round(height)));
   try {
-    await invoke<void>("resize_popover", { width: 500, height: clamped });
+    await invokeTauri<void>("resize_popover", { width: 500, height: clamped });
   } catch {
     // Ignore transient resize errors if window is hidden or closing
   }

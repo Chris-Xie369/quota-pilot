@@ -970,6 +970,10 @@ impl AppStore {
             acc.sort_order = idx as i32;
         }
         self.save_atomic()?;
+        let profile_dir = self.account_profile_dir(account_id);
+        if profile_dir.exists() {
+            let _ = fs::remove_dir_all(&profile_dir);
+        }
         Ok(())
     }
 
@@ -1815,5 +1819,40 @@ mod tests {
         store2.import_backup_json(&backup_json, now).unwrap();
         assert_eq!(store2.state.accounts.len(), 1);
         assert_eq!(store2.state.accounts[0].pools[1].remaining_value, Some(450.0));
+    }
+
+    #[test]
+    fn test_delete_account_removes_profile_dir() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let acc_id = "550e8400-e29b-41d4-a716-446655440001";
+        let other_id = "550e8400-e29b-41d4-a716-446655440002";
+
+        store.state.accounts.push(sample_account(acc_id, vec![]));
+        let mut other = sample_account(other_id, vec![]);
+        other.account_key = Some("dev@gmail.com".to_string());
+        other.email_hint = Some("dev@gmail.com".to_string());
+        other.name = "Dev".to_string();
+        store.state.accounts.push(other);
+        store.save_atomic().unwrap();
+
+        let target_profile = store.account_profile_dir(acc_id);
+        let other_profile = store.account_profile_dir(other_id);
+        std::fs::create_dir_all(&target_profile).unwrap();
+        std::fs::write(target_profile.join("Cookies"), b"session").unwrap();
+        std::fs::create_dir_all(&other_profile).unwrap();
+        std::fs::write(other_profile.join("Cookies"), b"other-session").unwrap();
+
+        assert!(store.has_account_profile(acc_id));
+        store.delete_account(acc_id).unwrap();
+
+        assert!(
+            !target_profile.exists(),
+            "deleted account profile dir should be removed so bootstrap cannot resurrect it"
+        );
+        assert!(!store.has_account_profile(acc_id));
+        assert!(store.list_orphan_profile_ids().contains(&other_id.to_string()));
+        assert!(!store.list_orphan_profile_ids().contains(&acc_id.to_string()));
+        assert!(other_profile.exists());
     }
 }

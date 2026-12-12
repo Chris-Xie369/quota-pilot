@@ -337,7 +337,7 @@ impl CollectorRuntime {
             pids = guard.active_pids.drain().collect();
         }
         for pid in pids {
-            kill_pid_sync(pid);
+            terminate_pid(pid);
         }
         was_busy
     }
@@ -357,7 +357,54 @@ impl CollectorRuntime {
     }
 }
 
-fn kill_pid_sync(pid: u32) {
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn terminate_pid_unix_sequence<F>(
+    pid: u32,
+    poll_attempts: usize,
+    poll_interval: Duration,
+    mut signal_fn: F,
+) where
+    F: FnMut(&str, u32) -> bool,
+{
+    if !signal_fn("-TERM", pid) {
+        return;
+    }
+
+    for _ in 0..poll_attempts {
+        if !signal_fn("-0", pid) {
+            return;
+        }
+        if !poll_interval.is_zero() {
+            std::thread::sleep(poll_interval);
+        }
+    }
+
+    if signal_fn("-0", pid) {
+        let _ = signal_fn("-KILL", pid);
+        for _ in 0..5 {
+            if !signal_fn("-0", pid) {
+                return;
+            }
+            if !poll_interval.is_zero() {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unix_kill_signal(signal: &str, pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args([signal, &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn terminate_pid(pid: u32) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -373,12 +420,9 @@ fn kill_pid_sync(pid: u32) {
 
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // Send SIGTERM, poll kill -0 up to ~1s so Chrome releases SingletonLock,
+        // and escalate to SIGKILL if still alive.
+        terminate_pid_unix_sequence(pid, 10, Duration::from_millis(100), unix_kill_signal);
     }
 }
 
@@ -882,7 +926,7 @@ impl ManagedChrome {
     fn force_kill(&mut self) {
         let _ = self.child.start_kill();
         if let Some(pid) = self.pid {
-            kill_pid_sync(pid);
+            terminate_pid(pid);
         }
         self.finish_cleanup();
     }
@@ -903,7 +947,7 @@ impl Drop for ManagedChrome {
             if !self.has_exited() {
                 let _ = self.child.start_kill();
                 if let Some(pid) = self.pid {
-                    kill_pid_sync(pid);
+                    terminate_pid(pid);
                 }
             }
             self.finish_cleanup();
@@ -1322,23 +1366,102 @@ async fn collect_single_account_headless(
     }
 }
 
-async fn move_profile_directory(from_dir: &Path, to_dir: &Path) {
+async fn rename_with_retries<F>(
+    src: &Path,
+    dst: &Path,
+    attempts: usize,
+    retry_delay: Duration,
+    rename_fn: &mut F,
+) -> std::io::Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let max_attempts = attempts.max(1);
+    let mut last_err = None;
+    for attempt in 0..max_attempts {
+        match rename_fn(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt + 1 < max_attempts && !retry_delay.is_zero() {
+                    tokio::time::sleep(retry_delay).await;
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "unknown rename error")
+    }))
+}
+
+async fn move_profile_directory_with_rename<F>(
+    from_dir: &Path,
+    to_dir: &Path,
+    attempts: usize,
+    retry_delay: Duration,
+    mut rename_fn: F,
+) -> Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
     if from_dir == to_dir {
-        return;
+        return Ok(());
+    }
+    if !from_dir.exists() {
+        bail!("源配置目录不存在: {:?}", from_dir);
     }
     if let Some(parent) = to_dir.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("创建配置父目录失败: {:?}", parent))?;
     }
 
-    for _ in 0..8 {
-        if to_dir.exists() {
-            let _ = std::fs::remove_dir_all(to_dir);
+    let backup_dir = if to_dir.exists() {
+        let base_name = to_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("profile");
+        let ts = Utc::now().timestamp_millis();
+        let mut candidate = to_dir.with_file_name(format!("{}.bak.{}", base_name, ts));
+        let mut seq = 1u32;
+        while candidate.exists() {
+            candidate = to_dir.with_file_name(format!("{}.bak.{}.{}", base_name, ts, seq));
+            seq += 1;
         }
-        if std::fs::rename(from_dir, to_dir).is_ok() {
-            return;
+
+        rename_with_retries(to_dir, &candidate, attempts, retry_delay, &mut rename_fn)
+            .await
+            .context("备份旧配置目录失败")?;
+        Some(candidate)
+    } else {
+        None
+    };
+
+    if let Err(err) =
+        rename_with_retries(from_dir, to_dir, attempts, retry_delay, &mut rename_fn).await
+    {
+        if let Some(bak) = backup_dir {
+            if !to_dir.exists() && bak.exists() {
+                let _ = rename_fn(&bak, to_dir);
+            }
         }
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        return Err(err).context("移动新配置目录失败");
     }
+
+    if let Some(bak) = backup_dir {
+        let _ = std::fs::remove_dir_all(bak);
+    }
+    Ok(())
+}
+
+async fn move_profile_directory(from_dir: &Path, to_dir: &Path) {
+    let _ = move_profile_directory_with_rename(
+        from_dir,
+        to_dir,
+        8,
+        Duration::from_millis(300),
+        |src, dst| std::fs::rename(src, dst),
+    )
+    .await;
 }
 
 fn emit_notify<R: Runtime>(app: &AppHandle<R>, kind: &str, text: impl Into<String>) {
@@ -2490,5 +2613,236 @@ mod tests {
             store.state.accounts[0].account_key.as_deref(),
             Some("alpha@gmail.com")
         );
+    }
+
+    #[tokio::test]
+    async fn test_move_profile_directory_preserves_existing_when_source_missing() {
+        let dir = tempdir().unwrap();
+        let missing_from = dir.path().join("pending-missing");
+        let existing_to = dir.path().join("acc-1");
+        std::fs::create_dir_all(&existing_to).unwrap();
+        std::fs::write(existing_to.join("Cookies"), b"keep-me").unwrap();
+
+        move_profile_directory(&missing_from, &existing_to).await;
+
+        assert!(
+            existing_to.join("Cookies").exists(),
+            "existing profile dir must not be deleted when rename/source fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_move_profile_directory_replaces_existing_and_cleans_backup() {
+        let dir = tempdir().unwrap();
+        let from_dir = dir.path().join("pending-new");
+        let to_dir = dir.path().join("acc-1");
+        std::fs::create_dir_all(&from_dir).unwrap();
+        std::fs::create_dir_all(&to_dir).unwrap();
+        std::fs::write(from_dir.join("Cookies"), b"new-session").unwrap();
+        std::fs::write(to_dir.join("OldCookie"), b"old-session").unwrap();
+
+        move_profile_directory(&from_dir, &to_dir).await;
+
+        assert!(!from_dir.exists());
+        assert_eq!(std::fs::read(to_dir.join("Cookies")).unwrap(), b"new-session");
+        assert!(!to_dir.join("OldCookie").exists());
+
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(leftovers, vec!["acc-1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_move_profile_directory_restores_backup_on_rename_failure() {
+        let dir = tempdir().unwrap();
+        let from_dir = dir.path().join("pending-new");
+        let to_dir = dir.path().join("acc-1");
+        std::fs::create_dir_all(&from_dir).unwrap();
+        std::fs::create_dir_all(&to_dir).unwrap();
+        std::fs::write(from_dir.join("Cookies"), b"new-session").unwrap();
+        std::fs::write(to_dir.join("OldCookie"), b"old-session").unwrap();
+
+        let result = move_profile_directory_with_rename(
+            &from_dir,
+            &to_dir,
+            2,
+            Duration::from_millis(0),
+            |src, dst| {
+                if src == from_dir.as_path() && dst == to_dir.as_path() {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "simulated file lock",
+                    ))
+                } else {
+                    std::fs::rename(src, dst)
+                }
+            },
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(to_dir.join("OldCookie")).unwrap(),
+            b"old-session"
+        );
+        assert_eq!(
+            std::fs::read(from_dir.join("Cookies")).unwrap(),
+            b"new-session"
+        );
+
+        let entries: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            !entries.iter().any(|name| name.contains(".bak.")),
+            "backup dir should be restored, not left behind: {:?}",
+            entries
+        );
+    }
+
+    #[test]
+    fn test_terminate_pid_unix_sequence_graceful_exit_skips_sigkill() {
+        let mut calls: Vec<String> = Vec::new();
+        let mut polls = 0usize;
+
+        terminate_pid_unix_sequence(4242, 5, Duration::from_millis(0), |sig, pid| {
+            assert_eq!(pid, 4242);
+            calls.push(sig.to_string());
+            match sig {
+                "-TERM" => true,
+                "-0" => {
+                    polls += 1;
+                    // Alive on first two probes, gone on third probe
+                    polls <= 2
+                }
+                "-KILL" => true,
+                _ => false,
+            }
+        });
+
+        assert_eq!(calls, vec!["-TERM", "-0", "-0", "-0"]);
+    }
+
+    #[test]
+    fn test_terminate_pid_unix_sequence_escalates_to_sigkill() {
+        let mut calls: Vec<String> = Vec::new();
+        let mut killed = false;
+
+        terminate_pid_unix_sequence(9001, 3, Duration::from_millis(0), |sig, pid| {
+            assert_eq!(pid, 9001);
+            calls.push(sig.to_string());
+            match sig {
+                "-TERM" => true,
+                "-0" => !killed,
+                "-KILL" => {
+                    killed = true;
+                    true
+                }
+                _ => false,
+            }
+        });
+
+        assert_eq!(
+            calls,
+            vec!["-TERM", "-0", "-0", "-0", "-0", "-KILL", "-0"]
+        );
+    }
+
+    #[test]
+    fn test_multipage_sweep_with_one_blocked_page_sets_needs_login_and_preserves_pools() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        store.state.accounts.push(sample_account(
+            "acc-1",
+            "alpha@gmail.com",
+            "Alpha",
+            "#10B981",
+        ));
+        store.save_atomic().unwrap();
+
+        let now = Utc.with_ymd_and_hms(2026, 6, 2, 10, 0, 0).unwrap();
+        let results = vec![
+            ParsedPageResult {
+                source: Some("gemini_web".to_string()),
+                matched: true,
+                blocked: false,
+                block_reason: None,
+                detected_email: Some("alpha@gmail.com".to_string()),
+                account: ParsedAccountMeta::default(),
+                pools: vec![BatchPoolInput {
+                    pool_key: "gemini_web".to_string(),
+                    category: Some("gemini".to_string()),
+                    layer: Some("core".to_string()),
+                    name: Some("Gemini 当前用量".to_string()),
+                    mode: Some("status".to_string()),
+                    status: None,
+                    percentage: Some(20.0),
+                    remaining_value: None,
+                    total_value: None,
+                    unit: None,
+                    quick_step: None,
+                    quick_step_secondary: None,
+                    reset_type: Some("rolling_cooldown".to_string()),
+                    cooldown_hours: Some(5.0),
+                    daily_reset_time: None,
+                    reset_day_of_month: None,
+                    window_hours: Some(5.0),
+                    window_label: Some("当前".to_string()),
+                    next_reset_at: None,
+                }],
+                summary: "Gemini 当前剩 20%".to_string(),
+                warnings: vec![],
+            },
+            ParsedPageResult {
+                source: Some("google_auth".to_string()),
+                matched: false,
+                blocked: true,
+                block_reason: Some("captcha".to_string()),
+                detected_email: Some("alpha@gmail.com".to_string()),
+                account: ParsedAccountMeta::default(),
+                pools: vec![],
+                summary: "触发 Google 人机验证，请重新登录".to_string(),
+                warnings: vec![],
+            },
+        ];
+
+        let outcome =
+            merge_parsed_results_into_store(&mut store, Some("acc-1"), "acc-1", &results, now)
+                .unwrap();
+
+        assert_eq!(outcome.status, MergeStatus::NeedsLogin);
+        let acc = &store.state.accounts[0];
+        assert_eq!(acc.sync_status, "needs_login");
+        assert_eq!(acc.pools.len(), 1);
+        assert_eq!(acc.pools[0].percentage, Some(80.0));
+    }
+
+    #[test]
+    fn test_empty_results_slice_fails_honestly_and_preserves_pools() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        store.state.accounts.push(sample_account(
+            "acc-1",
+            "alpha@gmail.com",
+            "Alpha",
+            "#10B981",
+        ));
+        store.save_atomic().unwrap();
+
+        let now = Utc.with_ymd_and_hms(2026, 6, 2, 10, 0, 0).unwrap();
+        let outcome =
+            merge_parsed_results_into_store(&mut store, Some("acc-1"), "acc-1", &[], now).unwrap();
+
+        assert_eq!(outcome.status, MergeStatus::Error);
+        let acc = &store.state.accounts[0];
+        assert_eq!(acc.sync_status, "error");
+        assert_ne!(acc.sync_status, "synced");
+        assert_eq!(acc.pools.len(), 1);
+        assert_eq!(acc.pools[0].percentage, Some(80.0));
     }
 }
