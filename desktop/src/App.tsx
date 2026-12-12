@@ -32,6 +32,8 @@ import {
   installAgyHooks,
   onDesktopNotify,
   onStateUpdated,
+  pullCloudSnapshotNow,
+  pushCloudSnapshotNow,
   refreshAccounts,
   reloginGoogleAccount,
   renameAccount,
@@ -498,6 +500,16 @@ export function App() {
 
       onSaveDesktopConfig: async (patch) => {
         const next = await updateDesktopConfig(patch);
+        applySnapshot(next);
+      },
+
+      onPushCloudNow: async () => {
+        const next = await pushCloudSnapshotNow();
+        applySnapshot(next);
+      },
+
+      onPullCloudNow: async () => {
+        const next = await pullCloudSnapshotNow();
         applySnapshot(next);
       },
 

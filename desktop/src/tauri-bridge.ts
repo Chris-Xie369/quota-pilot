@@ -225,6 +225,18 @@ export async function getAgyBridgeStatus(): Promise<AgyBridgeStatus> {
   return invokeTauri<AgyBridgeStatus>("get_agy_bridge_status");
 }
 
+export async function pushCloudSnapshotNow(
+  confirmEmptyPrune?: boolean,
+): Promise<HudBridgeSnapshot> {
+  return invokeTauri<HudBridgeSnapshot>("push_cloud_snapshot_now", {
+    confirmEmptyPrune: confirmEmptyPrune ?? null,
+  });
+}
+
+export async function pullCloudSnapshotNow(): Promise<HudBridgeSnapshot> {
+  return invokeTauri<HudBridgeSnapshot>("pull_cloud_snapshot_now");
+}
+
 export async function hidePopover(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invokeTauri<void>("hide_popover");

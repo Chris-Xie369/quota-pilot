@@ -29,6 +29,7 @@ pub struct AppStore {
     pub data_dir: PathBuf,
     pub state: LocalState,
     pub config: LocalConfig,
+    pub state_existed_on_load: bool,
 }
 
 fn app_timezone_offset() -> FixedOffset {
@@ -520,19 +521,19 @@ impl AppStore {
         migrate_legacy_macos_data(&data_dir);
 
         let state_path = data_dir.join("state.json");
-        let mut state = if state_path.exists() {
+        let (mut state, state_existed_on_load) = if state_path.exists() {
             match fs::read_to_string(&state_path)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<LocalState>(&raw).ok())
             {
-                Some(parsed) => parsed,
+                Some(parsed) => (parsed, true),
                 None => {
                     backup_corrupt_file(&state_path);
-                    LocalState::default()
+                    (LocalState::default(), false)
                 }
             }
         } else {
-            LocalState::default()
+            (LocalState::default(), false)
         };
 
         let config = load_config_from_dir(&data_dir);
@@ -542,6 +543,7 @@ impl AppStore {
             data_dir,
             state,
             config,
+            state_existed_on_load,
         };
         if reset_count > 0 {
             store.save_atomic()?;
@@ -1578,6 +1580,7 @@ mod tests {
 
         let store = AppStore::load_from_dir(dir.path()).unwrap();
         assert!(store.state.accounts.is_empty());
+        assert!(!store.state_existed_on_load);
 
         let entries: Vec<String> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -1677,6 +1680,19 @@ mod tests {
 
         let reloaded = AppStore::load_from_dir(dir.path()).unwrap();
         assert_eq!(reloaded.state.accounts, store.state.accounts);
+        assert!(reloaded.state_existed_on_load);
+    }
+
+    #[test]
+    fn test_state_existed_on_load_tracks_missing_vs_valid_empty_state() {
+        let dir = tempdir().unwrap();
+        let fresh = AppStore::load_from_dir(dir.path()).unwrap();
+        assert!(!fresh.state_existed_on_load);
+
+        fresh.save_atomic().unwrap();
+        let reopened = AppStore::load_from_dir(dir.path()).unwrap();
+        assert!(reopened.state_existed_on_load);
+        assert!(reopened.state.accounts.is_empty());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod agy_bridge;
 pub mod cdp_collector;
+pub mod cloud_sync;
 pub mod models;
 pub mod store;
 pub mod tray;
@@ -24,6 +25,8 @@ pub struct AppState {
     pub store: Arc<Mutex<AppStore>>,
     pub collector: Arc<CollectorRuntime>,
     pub cloud_sync_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    pub cloud_sync_in_flight: Arc<AtomicBool>,
+    pub cloud_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub pinned: Arc<AtomicBool>,
     pub last_shown_ms: Arc<AtomicU64>,
     pub last_blur_hidden_ms: Arc<AtomicU64>,
@@ -40,6 +43,7 @@ pub(crate) fn build_snapshot(
     store: &mut AppStore,
     collector: &CollectorRuntimeState,
     pinned: bool,
+    cloud_sync_in_flight: bool,
 ) -> Result<HudBridgeSnapshot, String> {
     let now = Utc::now();
     store
@@ -63,6 +67,8 @@ pub(crate) fn build_snapshot(
 
     let cloud_sync_state = if cfg.cloud_sync_url.is_empty() || cfg.cloud_sync_api_key.is_empty() {
         "disabled".to_string()
+    } else if cloud_sync_in_flight {
+        "syncing".to_string()
     } else if state.last_cloud_sync_error.is_some() {
         "offline".to_string()
     } else if state.last_cloud_sync_at.is_some() {
@@ -121,12 +127,13 @@ pub(crate) fn schedule_cloud_sync(state: &AppState) {
 #[tauri::command]
 fn get_hud_snapshot(app: AppHandle, state: State<'_, AppState>) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let mut store = state
         .store
         .lock()
         .map_err(|_| "状态锁已损坏".to_string())?;
-    let snapshot = build_snapshot(&mut store, &collector_status, pinned)?;
+    let snapshot = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
     tray::update_tray_status(&app, &store.state, &store.config);
     Ok(snapshot)
 }
@@ -139,6 +146,8 @@ fn update_desktop_config(
 ) -> Result<HudBridgeSnapshot, String> {
     let prev_hotkey;
     let prev_autostart;
+    let prev_cloud_url;
+    let prev_cloud_key;
     let next_hotkey;
     let next_autostart;
 
@@ -149,11 +158,20 @@ fn update_desktop_config(
             .map_err(|_| "状态锁已损坏".to_string())?;
         prev_hotkey = store.config.hotkey.clone();
         prev_autostart = store.config.autostart_enabled;
+        prev_cloud_url = store.config.cloud_sync_url.clone();
+        prev_cloud_key = store.config.cloud_sync_api_key.clone();
         let bound_patch_supplied = patch.agy_bound_account_id.is_some();
 
         let updated = store
             .update_config(patch)
             .map_err(|e| format!("保存桌面配置失败: {}", e))?;
+        let cloud_cfg_changed =
+            prev_cloud_url != updated.cloud_sync_url || prev_cloud_key != updated.cloud_sync_api_key;
+        let mut state_dirty = false;
+        if cloud_cfg_changed && store.state.last_cloud_sync_error.is_some() {
+            store.state.last_cloud_sync_error = None;
+            state_dirty = true;
+        }
         if bound_patch_supplied {
             let next_active_email = updated.agy_bound_account_id.as_deref().and_then(|id| {
                 store
@@ -165,8 +183,11 @@ fn update_desktop_config(
             });
             if store.state.active_agy_email != next_active_email {
                 store.state.active_agy_email = next_active_email;
-                let _ = store.save_atomic();
+                state_dirty = true;
             }
+        }
+        if state_dirty {
+            let _ = store.save_atomic();
         }
         next_hotkey = updated.hotkey.clone();
         next_autostart = updated.autostart_enabled;
@@ -189,8 +210,9 @@ fn update_desktop_config(
         }
 
         let pinned = state.pinned.load(Ordering::Relaxed);
+        let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
         let collector_status = state.collector.snapshot_state();
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -206,6 +228,7 @@ fn update_pool_manual(
     patch: PoolCalibrationPatch,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
@@ -215,7 +238,7 @@ fn update_pool_manual(
         store
             .update_pool_calibration(&pool_id, patch, Utc::now())
             .map_err(|e| format!("更新额度池失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -231,6 +254,7 @@ fn rename_account(
     patch: AccountRenamePatch,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
@@ -240,7 +264,7 @@ fn rename_account(
         store
             .rename_account(&account_id, patch, Utc::now())
             .map_err(|e| format!("更新账号失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -255,20 +279,28 @@ fn delete_account(
     account_id: String,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    let snapshot = {
+    let (became_empty, cloud_configured, snapshot) = {
         let mut store = state
             .store
             .lock()
             .map_err(|_| "状态锁已损坏".to_string())?;
+        let had_accounts = !store.state.accounts.is_empty();
         store
             .delete_account(&account_id)
             .map_err(|e| format!("删除账号失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let became_empty = had_accounts && store.state.accounts.is_empty();
+        let cloud_configured = cloud_sync::is_configured(&store.config);
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
-        snap
+        (became_empty, cloud_configured, snap)
     };
-    schedule_cloud_sync(&state);
+    if became_empty && cloud_configured {
+        cloud_sync::spawn_immediate_push(app, true);
+    } else {
+        schedule_cloud_sync(&state);
+    }
     Ok(snapshot)
 }
 
@@ -279,6 +311,7 @@ fn reorder_accounts(
     ordered_ids: Vec<String>,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
@@ -288,7 +321,7 @@ fn reorder_accounts(
         store
             .reorder_accounts(&ordered_ids, Utc::now())
             .map_err(|e| format!("保存账号排序失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -302,6 +335,7 @@ fn cleanup_manual_pools(
     state: State<'_, AppState>,
 ) -> Result<CleanupManualPoolsResponse, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let (removed_count, snapshot) = {
         let mut store = state
@@ -311,7 +345,7 @@ fn cleanup_manual_pools(
         let removed = store
             .cleanup_manual_pools()
             .map_err(|e| format!("清理手动池失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
         (removed, snap)
     };
@@ -331,6 +365,7 @@ fn dismiss_alert(
     input: AlertDismissInput,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
@@ -340,7 +375,7 @@ fn dismiss_alert(
         store
             .dismiss_alert(input, Utc::now())
             .map_err(|e| format!("忽略提醒失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -358,12 +393,13 @@ fn set_window_pinned(
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_always_on_top(true);
     }
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let mut store = state
         .store
         .lock()
         .map_err(|_| "状态锁已损坏".to_string())?;
-    let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+    let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
     broadcast_snapshot(&app, &store, &snap);
     Ok(snap)
 }
@@ -386,6 +422,7 @@ fn import_backup_json(
     raw_json: String,
 ) -> Result<HudBridgeSnapshot, String> {
     let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let snapshot = {
         let mut store = state
@@ -395,7 +432,7 @@ fn import_backup_json(
         store
             .import_backup_json(&raw_json, Utc::now())
             .map_err(|e| format!("导入备份失败: {}", e))?;
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         broadcast_snapshot(&app, &store, &snap);
         snap
     };
@@ -436,16 +473,23 @@ pub fn run() {
             let data_dir = resolve_data_dir();
             let mut store = AppStore::load_from_dir(&data_dir)?;
             let inbox_tracker = agy_bridge::InboxTracker::new();
-            let _ = agy_bridge::ingest_inbox_on_boot(&mut store, &inbox_tracker);
+            let boot_inbox_changed = agy_bridge::ingest_inbox_on_boot(&mut store, &inbox_tracker);
             let initial_hotkey = store.config.hotkey.clone();
             let initial_autostart = store.config.autostart_enabled;
             let initial_state = store.state.clone();
             let initial_config = store.config.clone();
+            let initial_state_existed = store.state_existed_on_load;
+
+            let (cloud_sync_tx, cloud_sync_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let cloud_sync_in_flight = Arc::new(AtomicBool::new(false));
+            let cloud_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
 
             app.manage(AppState {
                 store: Arc::new(Mutex::new(store)),
                 collector: Arc::new(CollectorRuntime::new()),
-                cloud_sync_tx: None,
+                cloud_sync_tx: Some(cloud_sync_tx.clone()),
+                cloud_sync_in_flight,
+                cloud_sync_lock,
                 pinned: Arc::new(AtomicBool::new(false)),
                 last_shown_ms: Arc::new(AtomicU64::new(0)),
                 last_blur_hidden_ms: Arc::new(AtomicU64::new(0)),
@@ -455,7 +499,23 @@ pub fn run() {
             tray::update_tray_status(app.handle(), &initial_state, &initial_config);
             agy_bridge::spawn_inbox_watcher(app.handle().clone(), inbox_tracker);
             cdp_collector::spawn_background_scheduler(app.handle().clone());
-            cdp_collector::bootstrap_unmapped_profiles(app.handle().clone());
+            cloud_sync::CloudSyncWorker::spawn(app.handle().clone(), cloud_sync_rx);
+
+            if boot_inbox_changed
+                && !initial_state.accounts.is_empty()
+                && cloud_sync::is_configured(&initial_config)
+            {
+                let _ = cloud_sync_tx.send(());
+            }
+
+            if !initial_state_existed
+                && initial_state.accounts.is_empty()
+                && cloud_sync::is_configured(&initial_config)
+            {
+                cloud_sync::spawn_startup_cloud_bootstrap(app.handle().clone());
+            } else {
+                cdp_collector::bootstrap_unmapped_profiles(app.handle().clone());
+            }
 
             if !initial_hotkey.is_empty() {
                 if let Err(err) = window::register_hotkey(app.handle(), &initial_hotkey) {
@@ -502,6 +562,8 @@ pub fn run() {
             agy_bridge::uninstall_agy_hooks,
             agy_bridge::bind_pending_agy_account,
             agy_bridge::get_agy_bridge_status,
+            cloud_sync::push_cloud_snapshot_now,
+            cloud_sync::pull_cloud_snapshot_now,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuotaPilot desktop application");

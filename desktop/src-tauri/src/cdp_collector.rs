@@ -1476,9 +1476,12 @@ fn broadcast_state<R: Runtime>(app: &AppHandle<R>, ping_cloud: bool) {
         return;
     };
     let pinned = state.pinned.load(std::sync::atomic::Ordering::Relaxed);
+    let syncing = state
+        .cloud_sync_in_flight
+        .load(std::sync::atomic::Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     if let Ok(mut store) = state.store.lock() {
-        if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned) {
+        if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned, syncing) {
             tray::update_tray_status(app, &store.state, &store.config);
             let _ = app.emit("qp://state-updated", snap);
         }
@@ -1956,8 +1959,11 @@ fn prepare_connect_or_relogin<R: Runtime>(
         };
         let include_cloud_billing = store.config.include_cloud_billing;
         let pinned = state.pinned.load(std::sync::atomic::Ordering::Relaxed);
+        let syncing = state
+            .cloud_sync_in_flight
+            .load(std::sync::atomic::Ordering::Relaxed);
         let collector_status = state.collector.snapshot_state();
-        let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
         let _ = app.emit("qp://state-updated", &snap);
 
         let app_clone = app.clone();
@@ -2010,7 +2016,10 @@ pub fn start_refresh_accounts<R: Runtime>(
             let msg = "当前设备尚未登录此账号，请点击「需重登」".to_string();
             let _ = store.mark_account_sync_failure(target_id, "needs_login", &msg, Utc::now());
             let collector_status = state.collector.snapshot_state();
-            if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned) {
+            let syncing = state
+                .cloud_sync_in_flight
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if let Ok(snap) = build_snapshot(&mut store, &collector_status, pinned, syncing) {
                 tray::update_tray_status(app, &store.state, &store.config);
                 let _ = app.emit("qp://state-updated", snap);
             }
@@ -2066,7 +2075,10 @@ pub fn start_refresh_accounts<R: Runtime>(
     let max_concurrency = store.config.max_concurrency;
     let include_cloud_billing = store.config.include_cloud_billing;
     let collector_status = state.collector.snapshot_state();
-    let snapshot = build_snapshot(&mut store, &collector_status, pinned)?;
+    let syncing = state
+        .cloud_sync_in_flight
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let snapshot = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
     let _ = app.emit("qp://state-updated", &snapshot);
 
     let app_clone = app.clone();
@@ -2109,6 +2121,15 @@ pub fn cancel_active_jobs<R: Runtime>(app: &AppHandle<R>) {
 /// On startup, if `state.accounts` is empty AND `profiles/` has existing `<uuid>` folders
 /// AND no cloud pull is configured/performed, silently recover sessions under their existing UUIDs.
 pub fn bootstrap_unmapped_profiles(app: AppHandle) {
+    spawn_bootstrap_unmapped_profiles(app, false);
+}
+
+/// Fallback profile bootstrap invoked when first-run cloud pull fails or returns 0 accounts.
+pub fn bootstrap_unmapped_profiles_force(app: AppHandle) {
+    spawn_bootstrap_unmapped_profiles(app, true);
+}
+
+fn spawn_bootstrap_unmapped_profiles(app: AppHandle, ignore_cloud_guard: bool) {
     tauri::async_runtime::spawn(async move {
         let Some(chrome_path) = detect_local_chrome(None) else {
             return;
@@ -2125,9 +2146,9 @@ pub fn bootstrap_unmapped_profiles(app: AppHandle) {
             if !store.state.accounts.is_empty() {
                 return;
             }
-            if !store.config.cloud_sync_url.is_empty()
-                || !store.config.cloud_sync_api_key.is_empty()
-                || store.state.last_cloud_sync_at.is_some()
+            if !ignore_cloud_guard
+                && (crate::cloud_sync::is_configured(&store.config)
+                    || store.state.last_cloud_sync_at.is_some())
             {
                 return;
             }
@@ -2248,12 +2269,15 @@ pub fn cancel_collector(
 ) -> std::result::Result<HudBridgeSnapshot, String> {
     let was_busy = state.collector.cancel_all();
     let pinned = state.pinned.load(std::sync::atomic::Ordering::Relaxed);
+    let syncing = state
+        .cloud_sync_in_flight
+        .load(std::sync::atomic::Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
     let mut store = state
         .store
         .lock()
         .map_err(|_| "状态锁已损坏".to_string())?;
-    let snap = build_snapshot(&mut store, &collector_status, pinned)?;
+    let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
     tray::update_tray_status(&app, &store.state, &store.config);
     let _ = app.emit("qp://state-updated", &snap);
     if was_busy {
