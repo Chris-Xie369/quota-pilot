@@ -34,6 +34,7 @@ interface PilotRibbonProps {
   bridgeStatus?: DesktopBridgeStatus;
   isDark: boolean;
   settingsOpen: boolean;
+  onAddAccount: () => void;
   onToggleSettings: () => void;
   onCopyEmail: (email: string, account?: AccountDto) => void;
   onNotify: (kind: "info" | "error", text: string) => void;
@@ -50,6 +51,7 @@ export function PilotRibbon({
   bridgeStatus,
   isDark,
   settingsOpen,
+  onAddAccount,
   onToggleSettings,
   onCopyEmail,
   onNotify,
@@ -174,11 +176,11 @@ export function PilotRibbon({
               type="button"
               disabled={collectorBusy}
               onClick={() => runSafe(adapter.onRefreshAll)}
-              aria-label="刷新全部真实额度"
+              aria-label={isWeb ? "刷新面板" : "刷新已连接账号"}
               title={
                 collectorBusy
                   ? `正在刷新 ${bridgeStatus?.refreshProgressLabel ?? "..."}`
-                  : "并行刷新全部真实源"
+                  : isWeb ? "重新读取面板数据" : "刷新已独立登录的账号"
               }
               className={cn(
                 "inline-flex items-center justify-center rounded-md border text-[var(--qp-text-secondary)] transition-colors hover:border-[var(--qp-accent)] hover:text-[var(--qp-text)] disabled:opacity-60 cursor-pointer",
@@ -198,13 +200,12 @@ export function PilotRibbon({
             </button>
           ) : null}
 
-          {adapter.onConnectGoogle ? (
+          {adapter.onAddEmails ? (
             <button
               type="button"
-              disabled={collectorBusy}
-              onClick={() => runSafe(adapter.onConnectGoogle)}
-              aria-label="登录添加 Google 账号"
-              title="打开独立 Chrome 窗口登录并添加账号"
+              onClick={onAddAccount}
+              aria-label="添加 Google 账号"
+              title="添加 Google 账号"
               className={cn(
                 "inline-flex items-center justify-center rounded-md border text-[var(--qp-text-secondary)] transition-colors hover:border-[var(--qp-accent)] hover:text-[var(--qp-text)] disabled:opacity-60 cursor-pointer",
                 toolBtnClass,
@@ -312,7 +313,7 @@ export function PilotRibbon({
           </button>
 
           {alertsExpanded ? (
-            <div className="mt-1.5 space-y-1 pb-1">
+            <div className="mt-1.5 max-h-[32vh] space-y-1 overflow-y-auto pb-1">
               {alerts.map((alert) => {
                 const isDanger = alert.severity === "danger";
                 return (

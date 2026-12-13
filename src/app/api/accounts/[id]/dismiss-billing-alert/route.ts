@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getDaysUntilBillingInTimeZone } from "@/lib/quota/alerts";
 import { mapAccountToDto } from "@/lib/quota/mapper";
-import { getAppTimeZone } from "@/lib/quota/reset-engine";
+import { applyDueResets, getAppTimeZone } from "@/lib/quota/reset-engine";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +12,7 @@ export async function PATCH(
 ) {
   try {
     const { id } = await context.params;
+    await applyDueResets(prisma);
     const existing = await prisma.account.findUnique({
       where: { id },
       include: {
@@ -24,11 +25,11 @@ export async function PATCH(
       return NextResponse.json({ error: "账号不存在" }, { status: 404 });
     }
 
-    const { cycleKey } = getDaysUntilBillingInTimeZone(
+    const cycleKey = existing.expiryDate ?? existing.renewalDate ?? getDaysUntilBillingInTimeZone(
       existing.billingDay ?? 1,
       new Date(),
       getAppTimeZone(),
-    );
+    ).cycleKey;
 
     const updated = await prisma.account.update({
       where: { id },

@@ -27,6 +27,20 @@
         </div>
       </header>
 
+      <section class="card">
+        <strong>连接本机 QuotaPilot</strong>
+        <p id="desktopStatus" role="status">正在检查桌面端…</p>
+        <div class="actions-bar">
+          <button class="btn btn-primary" id="connectDesktop">启用自动同步</button>
+          <button class="btn btn-secondary" id="refreshDesktop" disabled>立即更新</button>
+        </div>
+        <button type="button" id="prepay" class="btn btn-secondary">可选 · 读取 API 预付余额</button>
+        <p>授权提示会覆盖 payments.google.com 域名。此功能只读取 AI Studio 内嵌账单卡的预付金额，不操作支付。可随时关闭。</p>
+        <p>启用后，自动同步此 Chrome 资料中已识别的账号和权益。每小时通过后台标签检查已识别账号的套餐、用量、开发者权益及账单。只向本机发送邮箱和权益字段，桌面端沿用已有云同步设置。</p>
+      </section>
+      <div class="feedback hidden" id="feedbackBox" role="status"></div>
+      <details class="card accordion">
+      <summary class="accordion-summary">高级选项 · 手动复制或同步到服务器</summary>
       <section class="actions-bar">
         <button type="button" class="btn btn-secondary" id="syncCurrentBtn">
           ↻ 同步当前页
@@ -36,8 +50,7 @@
         </button>
       </section>
 
-      <div class="feedback hidden" id="feedbackBox" role="status"></div>
-
+      <button type="button" class="btn btn-secondary" id="copyDesktopBtn">复制当前页权益到桌面端</button>
       <section class="card">
         <div class="card-title-row">
           <span class="card-title">数据源状态</span>
@@ -124,6 +137,10 @@
             <div class="sub-title">全量同步包含的数据源</div>
             <div class="check-grid">
               <label class="check-item">
+                <input type="checkbox" id="srcAiCredits" />
+                <span>Google AI 积分</span>
+              </label>
+              <label class="check-item">
                 <input type="checkbox" id="srcGoogleFlow" />
                 <span>Google Flow (优先)</span>
               </label>
@@ -133,7 +150,7 @@
               </label>
               <label class="check-item">
                 <input type="checkbox" id="srcGeminiWeb" />
-                <span>Gemini 网页限流</span>
+                <span>Gemini 网页用量</span>
               </label>
               <label class="check-item">
                 <input type="checkbox" id="srcCloudBilling" />
@@ -163,6 +180,7 @@
             <pre class="debug-box" id="debugBox">暂无解析快照。请访问支持的 Google 页面或点击「同步当前页」。</pre>
           </div>
         </div>
+      </details>
       </details>
     </div>
 

@@ -74,6 +74,34 @@ function makeAccount(
 }
 
 describe("computeRecommendations", () => {
+  it("keeps Antigravity usable when the separate Google web session needs login", () => {
+    const gem = makeAccount("a", "Gem user", 0, [makePool({ category: "gemini", poolKey: "gemini_web", percentage: 72 })]);
+    const ag = makeAccount("b", "AG user", 1, [
+      makePool({ category: "antigravity", poolKey: "ag_gemini", percentage: 57, lastUpdatedBy: "api" }),
+      makePool({ category: "gemini", poolKey: "gemini_web", percentage: 100 }),
+    ]);
+    ag.syncStatus = "needs_login";
+    expect(computeRecommendations([gem, ag], BASE_SETTINGS).map(r => [r.sceneKey, r.best?.accountId]))
+      .toEqual([["ag_gemini", "b"], ["gemini_web", "a"]]);
+  });
+  it("recommends one usable Gemini account, respecting weekly limits and failed sync", () => {
+    const accounts = [0, 1, 2].map(i => makeAccount(String(i), "user" + i, i, [
+      makePool({ category: "gemini", poolKey: "gemini_web", percentage: i === 2 ? 60 : 100 }),
+      makePool({ category: "gemini", poolKey: "gemini_weekly", percentage: i === 0 ? 0 : 80, windowHours: 168 }),
+    ]));
+    accounts[1]!.syncStatus = "needs_login";
+    const recs = computeRecommendations(accounts, BASE_SETTINGS);
+    expect(recs.map(r => r.best?.accountName)).toEqual(["user2"]);
+    expect(recs[0]?.best?.percentage).toBe(60);
+  });
+
+  it("waits for both exhausted Gemini windows to recover", () => {
+    const recs = computeRecommendations([makeAccount("1", "A", 0, [
+      makePool({ category: "gemini", poolKey: "gemini_web", percentage: 0, nextResetAt: "2027-01-01T05:00:00Z" }),
+      makePool({ category: "gemini", poolKey: "gemini_weekly", percentage: 0, nextResetAt: "2027-01-04T05:00:00Z" }),
+    ])], BASE_SETTINGS, new Date("2027-01-01T00:00:00Z"));
+    expect(recs[0]?.fastestRecovery?.nextResetAt).toBe("2027-01-04T05:00:00Z");
+  });
   it("prioritizes expiringSoon full/half accounts over non-expiring full accounts", () => {
     const now = new Date("2026-12-10T10:00:00.000Z");
 

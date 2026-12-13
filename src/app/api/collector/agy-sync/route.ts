@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { collectLocalAgyQuotas, detectAgyCli } from "@/lib/collector/agy-cli";
 import { writeCollectorConfig } from "@/lib/collector/config";
+import { applyDueResets } from "@/lib/quota/reset-engine";
 import { prisma } from "@/lib/prisma";
 import { applyBatchSyncToDatabase } from "@/lib/quota/sync-service";
 import { syncQuotaBatchSchema } from "@/lib/validators";
@@ -45,6 +46,7 @@ export async function POST(request: Request) {
 
     let targetAccount = null;
     if (parsed.data.accountId) {
+      await applyDueResets(prisma);
       targetAccount = await prisma.account.findUnique({
         where: { id: parsed.data.accountId },
       });
@@ -53,6 +55,11 @@ export async function POST(request: Request) {
       }
     }
 
+    const normalizedEmail = parsed.data.accountEmail?.trim().toLowerCase();
+    const identity = targetAccount?.accountKey?.includes("@") ? targetAccount.accountKey : targetAccount?.emailHint;
+    if (identity?.includes("@") && normalizedEmail && identity.trim().toLowerCase() !== normalizedEmail) {
+      return NextResponse.json({ error: "所选 Antigravity 账号与邮箱不一致" }, { status: 409 });
+    }
     const collected = await collectLocalAgyQuotas(agy.agyPath);
     if (!collected.ok) {
       return NextResponse.json(
@@ -61,7 +68,10 @@ export async function POST(request: Request) {
       );
     }
 
-    const normalizedEmail = parsed.data.accountEmail?.trim().toLowerCase();
+    const requestedEmail = normalizedEmail || (identity?.includes("@") ? identity.trim().toLowerCase() : null);
+    if (collected.email && requestedEmail !== collected.email) {
+      return NextResponse.json({ error: "Antigravity 当前登录邮箱与所选账号不同，请重新选择" }, { status: 409 });
+    }
     const accountKey =
       normalizedEmail ||
       targetAccount?.accountKey ||

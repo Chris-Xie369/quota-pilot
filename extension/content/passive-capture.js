@@ -58,10 +58,23 @@
       // Ignore DOM selector failures
     }
 
-    const bodyText = ((document.body && document.body.innerText) || "").slice(
-      0,
-      MAX_BODY_CHARS,
-    );
+    let bodyText = document.body?.innerText || "";
+    // Pricing and billing widgets can render inside open web components.
+    if (["colab.research.google.com", "aistudio.google.com"].includes(location.hostname)) {
+      const roots = [document];
+      for (const root of roots) {
+        for (const node of root.querySelectorAll("*")) {
+          if (!node.shadowRoot || !node.getClientRects().length) continue;
+          roots.push(node.shadowRoot);
+          for (const child of node.shadowRoot.children) {
+            if (child instanceof HTMLElement && child.getClientRects().length && child.innerText) {
+              bodyText += "\n" + child.innerText;
+            }
+          }
+        }
+      }
+    }
+    bodyText = bodyText.slice(0, MAX_BODY_CHARS);
 
     return {
       url: window.location.href,
@@ -69,13 +82,18 @@
       bodyText,
       accountHints: accountHints.slice(0, 12),
       alertTexts: alertTexts.slice(0, 12),
+      foreground: document.visibilityState === "visible" && document.hasFocus(),
       capturedAt: new Date().toISOString(),
     };
   }
 
   function emitPassiveSnapshot(force) {
     const snapshot = collectSnapshot();
-    const dedupeKey = `${snapshot.url}::${snapshot.bodyText.length}`;
+    if (location.hostname === "gemini.google.com" && !location.pathname.includes("/usage")) {
+      snapshot.bodyText = "";
+      snapshot.alertTexts = [];
+    }
+    const dedupeKey = JSON.stringify([snapshot.url,snapshot.accountHints,snapshot.bodyText,snapshot.foreground]);
     if (!force && dedupeKey === lastSentKey) {
       return;
     }
@@ -106,6 +124,15 @@
       emitPassiveSnapshot(force);
     }, delayMs);
   }
+
+  window.addEventListener("focus", () => schedulePassiveCapture(1600, false));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) schedulePassiveCapture(1600, false);
+  });
+  // Re-check visible dashboards after delayed hydration, including same-length changes.
+  window.setInterval(() => {
+    if (!document.hidden && !location.pathname.includes("/app")) emitPassiveSnapshot(false);
+  }, 60000);
 
   // Initial capture after SPA settles
   schedulePassiveCapture(2200, true);

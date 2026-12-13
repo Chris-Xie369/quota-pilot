@@ -22,6 +22,8 @@ model Account {
   planTier                   String      @default("AI Pro") // 'AI Pro' | 'AI Ultra' | 'AI Plus' | 'Custom'
   ecosystemTagsJson          String      @default("[]")     // JSON string of string[]
   billingDay                 Int?                           // 每月扣费日 (1-31)
+  renewalDate                String?                       // YYYY-MM-DD，明确的下次续费日
+  expiryDate                 String?                       // YYYY-MM-DD，订阅到期日
   monthlyCost                Float?
   currency                   String?     @default("USD")    // 'USD' | 'CNY'
   billingProvider            String?                        // 第三方代扣渠道（如 Apple App Store / Google Play）

@@ -1,10 +1,14 @@
 import {
   SOURCE_META,
   buildBatchSyncPayload,
+  buildDesktopTransfer,
   detectSourceFromUrl,
   normalizeAccountKey,
   parsePageSnapshot,
 } from "./parsers/index.js";
+
+import { withPrepayLabel } from "./prepay-frame.js";
+import { initDesktopSync } from "./desktop-sync.js";
 
 const STORAGE_CONFIG_KEY = "qp_config_v2";
 const STORAGE_STATE_KEY = "qp_sync_state_v2";
@@ -18,6 +22,7 @@ const DEFAULT_CONFIG = {
   accountKey: "",
   chromeProfile: "",
   enabledSources: {
+    google_ai_credits: true,
     google_flow: true,
     google_one: true,
     gemini_web: true,
@@ -449,14 +454,16 @@ async function processCapturedSnapshots({
     syncError: null,
   });
 
-  // Only skip remote POST on passive capture if absolutely zero pool or account changes were parsed
+  // A page without any quota or subscription fields cannot confirm a successful sync.
   const hasMeaningfulFields =
     payload.pools.length > 0 ||
     Boolean(payload.account.planTier) ||
     payload.account.monthlyCost !== undefined ||
+    Boolean(payload.account.renewalDate || payload.account.expiryDate || payload.account.billingProvider) ||
     payload.account.billingDay !== undefined;
 
-  if (!hasMeaningfulFields && trigger === "passive" && !forcePush) {
+  if (!hasMeaningfulFields) {
+    if (forcePush) return { ok: false, error: "未读到额度或订阅信息，请打开用量详情后重试" };
     return { ok: true, skipped: true, reason: "no_fields_changed" };
   }
 
@@ -527,31 +534,44 @@ function waitForTabComplete(tabId, timeoutMs) {
 
     const timer = setTimeout(() => finish(false), timeoutMs);
     chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.get(tabId).then(tab => { if (tab.status === "complete") finish(true); }).catch(() => finish(false));
   });
 }
 
-async function syncSingleSourceInBackground(sourceKey) {
+const collectingTabs = new Set();
+async function syncSingleSourceInBackground(sourceKey, fresh = false, slot = "") {
   const meta = SOURCE_META[sourceKey];
   if (!meta) return null;
 
   const existingTabs = await chrome.tabs.query({ currentWindow: true });
   const matchingTab = existingTabs.find(
-    (tab) => tab.id && tab.url && detectSourceFromUrl(tab.url) === sourceKey,
+    (tab) => tab.id && tab.url && detectSourceFromUrl(tab.url) === sourceKey &&
+      (sourceKey !== "gemini_web" || new URL(tab.url).pathname.includes("/usage")),
   );
 
-  if (matchingTab?.id) {
+  if (!fresh && matchingTab?.id) {
     return await captureTabSnapshot(matchingTab.id);
   }
 
   let createdTabId = null;
+  let userActivated = false;
+  const activated = tab => { if (tab.tabId === createdTabId) userActivated = true; };
+  chrome.tabs.onActivated.addListener(activated);
   try {
     const created = await chrome.tabs.create({
-      url: meta.url,
+      url: "about:blank",
       active: false,
     });
     createdTabId = created.id ?? null;
     if (!createdTabId) return null;
 
+    collectingTabs.add(createdTabId);
+    const target = new URL(meta.url);
+    if (slot) {
+      if (sourceKey === "gemini_web") target.pathname = "/u/" + slot + "/usage";
+      else target.searchParams.set("authuser",slot);
+    }
+    await chrome.tabs.update(createdTabId, { url:target.href });
     await waitForTabComplete(createdTabId, TAB_LOAD_TIMEOUT_MS);
     // Allow client-side SPA hydration / credit widgets to render
     await new Promise((r) => setTimeout(r, 2500));
@@ -567,9 +587,24 @@ async function syncSingleSourceInBackground(sourceKey) {
       };
     }
 
-    return await captureTabSnapshot(createdTabId);
+    const readPage = async () => withPrepayLabel(createdTabId, await captureTabSnapshot(createdTabId));
+    let snapshot = await readPage();
+    if (fresh) {
+      // Account badges and balances can hydrate independently of the load event.
+      const attempts = ["colab","ai_studio"].includes(sourceKey) ? 10 : 3;
+      for (let attempt=0; attempt<attempts; attempt++) {
+        if (userActivated || !snapshot || detectSourceFromUrl(snapshot.url) !== sourceKey) break;
+        if (detectSourceFromUrl(snapshot.url) === "google_flow" && /体验并参与塑造/.test(snapshot.bodyText)) break;
+        try { buildDesktopTransfer(snapshot); break; } catch { /* still waiting for verified data */ }
+        await new Promise(resolve => setTimeout(resolve,1200));
+        snapshot = await readPage();
+      }
+    }
+    return snapshot;
   } finally {
-    if (createdTabId) {
+    collectingTabs.delete(createdTabId);
+    chrome.tabs.onActivated.removeListener(activated);
+    if (createdTabId && !userActivated) {
       await chrome.tabs.remove(createdTabId).catch(() => {});
     }
   }
@@ -590,6 +625,7 @@ async function syncAllEnabledSources(sourceFilter = null) {
   });
 
   const order = sourceFilter || [
+    "google_ai_credits",
     "google_flow",
     "google_one",
     "gemini_web",
@@ -660,6 +696,8 @@ async function syncCurrentActiveTab() {
   });
 }
 
+const desktop = initDesktopSync(syncSingleSourceInBackground);
+
 chrome.runtime.onInstalled.addListener(async () => {
   const config = await getConfig();
   await reconcileAlarms(config);
@@ -687,7 +725,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   (async () => {
     switch (message.type) {
+      case "QP_DESKTOP":
+        if (_sender.url !== chrome.runtime.getURL("popup.html")) throw new Error("请使用扩展弹窗设置连接");
+        sendResponse(await desktop.command(message.action));
+        break;
       case "QP_PAGE_SNAPSHOT": {
+        if (collectingTabs.has(_sender.tab?.id)) {
+          sendResponse({ok:true,skipped:true});
+          break;
+        }
+        if (_sender.tab && _sender.url && _sender.url !== message.snapshot.url) {
+          sendResponse({ok:false, error:"网页已切换"});
+          break;
+        }
+        await desktop.capture(await withPrepayLabel(_sender.tab.id,message.snapshot));
         const res = await processCapturedSnapshots({
           snapshots: [message.snapshot],
           trigger: message.trigger || "passive",
@@ -721,6 +772,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
         const res = await testServerConnection(message.config || null);
         sendResponse(res);
+        break;
+      }
+      case "QP_COPY_FOR_DESKTOP": {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const source = detectSourceFromUrl(tab?.url);
+        if (!tab?.id || !source || source === "google_auth") {
+          throw new Error("请先打开已登录的 Google 用量或订阅页面");
+        }
+        const snapshot = await captureTabSnapshot(tab.id);
+        sendResponse({ ok: true, transfer: buildDesktopTransfer(snapshot) });
         break;
       }
       case "QP_SYNC_CURRENT_TAB": {

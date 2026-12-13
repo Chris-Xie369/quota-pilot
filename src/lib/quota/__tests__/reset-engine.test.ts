@@ -11,6 +11,22 @@ import {
 const TZ = "Asia/Shanghai";
 
 describe("reset-engine pure calculations", () => {
+  it("expires a dated grant without refilling its face value", () => {
+    const patch = evaluatePoolReset({
+      id:"grant", poolKey:"cloud_grant_20270102_usd", mode:"numeric", status:null,
+      totalValue:10,remainingValue:7.22,resetType:"manual",dailyResetTime:null,
+      resetDayOfMonth:null,nextResetAt:new Date("2027-01-02"),
+    }, new Date("2027-01-03"), TZ);
+    expect(patch).toMatchObject({remainingValue:null,percentage:null,nextResetAt:null});
+  });
+  it("clears a stale balance instead of inventing a full quota when total is unknown", () => {
+    const patch = evaluatePoolReset({
+      id: "credits", mode: "numeric", status: null, totalValue: null, remainingValue: 37,
+      resetType: "manual", dailyResetTime: null, resetDayOfMonth: null,
+      nextResetAt: new Date("2026-11-15"),
+    }, new Date("2026-11-16"), TZ);
+    expect(patch).toMatchObject({ percentage: null, remainingValue: null, nextResetAt: null });
+  });
   it("returns null when pool is not due yet or has no nextResetAt", () => {
     const now = new Date("2026-12-10T10:00:00.000Z");
 

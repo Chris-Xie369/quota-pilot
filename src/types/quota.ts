@@ -62,6 +62,8 @@ export interface AccountDto {
   planTier: PlanTier;
   ecosystemTags: string[];
   billingDay: number | null;
+  renewalDate?: string | null;
+  expiryDate?: string | null;
   monthlyCost: number | null;
   currency: string | null;
   billingProvider: string | null;

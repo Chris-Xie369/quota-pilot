@@ -45,6 +45,15 @@ export async function POST(request: Request) {
     const now = new Date();
     const timeZone = getAppTimeZone();
 
+    await applyDueResets(prisma, now, timeZone);
+    const email = input.emailHint?.trim().toLowerCase();
+    const accountKey = email?.includes("@") ? email : null;
+    if (accountKey) {
+      const accounts = await prisma.account.findMany({ select: { accountKey: true, emailHint: true } });
+      if (accounts.some(a => [a.accountKey, a.emailHint].some(key => key?.trim().toLowerCase() === accountKey))) {
+        return NextResponse.json({ error: "该邮箱已在面板中" }, { status: 409 });
+      }
+    }
     const maxAccount = await prisma.account.findFirst({
       orderBy: { sortOrder: "desc" },
       select: { sortOrder: true },
@@ -81,7 +90,10 @@ export async function POST(request: Request) {
 
     const created = await prisma.account.create({
       data: {
+        accountKey,
         name: input.name,
+        renewalDate: input.renewalDate,
+        expiryDate: input.expiryDate,
         emailHint: input.emailHint ?? null,
         chromeProfile: input.chromeProfile ?? null,
         colorTag: input.colorTag,

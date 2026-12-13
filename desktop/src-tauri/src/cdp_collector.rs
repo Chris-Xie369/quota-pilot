@@ -86,12 +86,12 @@ const SNAPSHOT_CAPTURE_JS: &str = r#"(() => {
 })()"#;
 
 const GEMINI_USAGE_URL: &str = "https://gemini.google.com/usage";
-const AI_CREDITS_URL: &str = "https://one.google.com/ai/credits";
+const AI_CREDITS_URL: &str = "https://one.google.com/ai/activity";
 const GOOGLE_ONE_URL: &str = "https://one.google.com/settings?expand=upgrade";
 const CLOUD_BILLING_URL: &str = "https://console.cloud.google.com/billing";
 
 const PAGE_LOAD_BUDGET: Duration = Duration::from_secs(8);
-const ACCOUNT_SWEEP_BUDGET: Duration = Duration::from_secs(25);
+const ACCOUNT_SWEEP_BUDGET: Duration = Duration::from_secs(90);
 const INTERACTIVE_LOGIN_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub const BLOCKED_URL_PATTERNS: &[&str] = &[
@@ -142,6 +142,8 @@ pub struct ParsedAccountMeta {
     pub monthly_cost: Option<f64>,
     pub currency: Option<String>,
     pub billing_day: Option<i32>,
+    pub renewal_date: Option<String>,
+    pub expiry_date: Option<String>,
     pub billing_provider: Option<String>,
 }
 
@@ -153,6 +155,7 @@ impl ParsedAccountMeta {
             .unwrap_or(false)
             || self.monthly_cost.is_some()
             || self.billing_day.is_some()
+            || self.renewal_date.is_some() || self.expiry_date.is_some()
             || self
                 .billing_provider
                 .as_deref()
@@ -600,30 +603,12 @@ fn find_existing_account_id(
     None
 }
 
-fn extract_best_email(results: &[ParsedPageResult]) -> Option<String> {
-    let pick = |source_name: &str| {
-        results.iter().find_map(|r| {
-            if r.source.as_deref() == Some(source_name) {
-                r.detected_email
-                    .as_deref()
-                    .map(|e| e.trim().to_ascii_lowercase())
-                    .filter(|e| !e.is_empty())
-            } else {
-                None
-            }
-        })
-    };
-
-    pick("google_one")
-        .or_else(|| pick("google_ai_credits"))
-        .or_else(|| {
-            results.iter().find_map(|r| {
-                r.detected_email
-                    .as_deref()
-                    .map(|e| e.trim().to_ascii_lowercase())
-                    .filter(|e| !e.is_empty())
-            })
-        })
+fn login_email(page: &ParsedPageResult) -> Option<String> {
+    if page.blocked || page.source.as_deref() == Some("google_auth") {
+        return None;
+    }
+    page.detected_email.as_deref().map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e.contains('@') && !e.contains(char::is_whitespace))
 }
 
 /// Merge parsed CDP page snapshots into `AppStore` atomically while protecting existing pools
@@ -635,9 +620,33 @@ pub fn merge_parsed_results_into_store(
     results: &[ParsedPageResult],
     now: DateTime<Utc>,
 ) -> Result<MergeOutcome> {
-    let detected_email = extract_best_email(results);
+    store.read_state_with_resets(now)?;
+    let emails: HashSet<String> = results.iter().filter_map(login_email).collect();
+    let detected_email = emails.iter().next().cloned();
+    let target = account_id.and_then(|id| store.state.accounts.iter().find(|a| a.id == id));
+    let expected = target.and_then(|a| {
+        a.account_key.as_deref().filter(|key| key.contains('@')).or(a.email_hint.as_deref())
+    }).filter(|e| e.contains('@'));
+    if account_id.is_some() && target.is_none() && !fallback_key.starts_with("account:") {
+        bail!("目标账号已移除");
+    }
+    if emails.len() > 1 || matches!((expected, detected_email.as_deref()),
+        (Some(a), Some(b)) if !a.trim().eq_ignore_ascii_case(b)) {
+        let msg = "登录账号与目标不一致，已保留原数据。请核对邮箱后重新连接。";
+        if let Some(id) = target.map(|a| a.id.clone()) {
+            store.mark_account_sync_failure(&id, "needs_login", msg, now)?;
+        }
+        return Ok(MergeOutcome {
+            status: MergeStatus::NeedsLogin,
+            account_id: None, account_key: None, summary: msg.into(),
+            error: Some(msg.into()), pools_merged: 0,
+        });
+    }
 
-    if let Some(blocked_res) = results.iter().find(|r| r.blocked) {
+    // Adding an identified account must not depend on every optional page being readable.
+    let blocked = results.iter().any(|r| r.blocked);
+    let adding = account_id.is_none() && detected_email.is_some();
+    if let Some(blocked_res) = results.iter().find(|r| r.blocked && !adding) {
         let msg = if !blocked_res.summary.trim().is_empty() {
             blocked_res.summary.trim().to_string()
         } else {
@@ -672,7 +681,10 @@ pub fn merge_parsed_results_into_store(
     let mut pool_map: HashMap<String, BatchPoolInput> = HashMap::new();
     let mut summary_parts: Vec<String> = Vec::new();
 
-    for res in results {
+    for res in results.iter().filter(|r| !r.blocked) {
+        if blocked && login_email(res).is_none() {
+            continue;
+        }
         if let Some(tier) = res
             .account
             .plan_tier
@@ -693,6 +705,10 @@ pub fn merge_parsed_results_into_store(
             .filter(|s| !s.is_empty())
         {
             merged_meta.currency = Some(currency.to_string());
+        }
+        if res.account.renewal_date.is_some() || res.account.expiry_date.is_some() {
+            merged_meta.renewal_date = res.account.renewal_date.clone();
+            merged_meta.expiry_date = res.account.expiry_date.clone();
         }
         if let Some(day) = res.account.billing_day {
             merged_meta.billing_day = Some(day);
@@ -731,9 +747,11 @@ pub fn merge_parsed_results_into_store(
     let has_meta_fields = merged_meta.plan_tier.is_some()
         || merged_meta.monthly_cost.is_some()
         || merged_meta.billing_day.is_some()
+        || merged_meta.renewal_date.is_some() || merged_meta.expiry_date.is_some()
         || merged_meta.billing_provider.is_some();
 
-    if merged_pools.is_empty() && !has_meta_fields {
+    let no_fields = merged_pools.is_empty() && !has_meta_fields;
+    if no_fields && !adding {
         let err_msg = "未从页面提取到真实额度或订阅字段，请确认登录状态后重试".to_string();
         let existing_id =
             find_existing_account_id(store, account_id, detected_email.as_deref(), fallback_key);
@@ -789,17 +807,25 @@ pub fn merge_parsed_results_into_store(
         );
     }
 
+    let (status, sync_status, warning) = if blocked {
+        (MergeStatus::NeedsLogin, "needs_login", Some("账号已保存，部分页面需要验证。请点击「需重登」。".to_string()))
+    } else if no_fields {
+        (MergeStatus::Error, "stale", Some("账号已保存，尚未读到额度。可稍后刷新或手动补充。".to_string()))
+    } else {
+        (MergeStatus::Synced, "synced", None)
+    };
     let pools_merged = merged_pools.len();
     let batch_input = BatchSyncInput {
         account_key: account_key.clone(),
         source: Some("local_collector".to_string()),
         account: Some(merged_meta),
-        sync_status: Some("synced".to_string()),
-        sync_error: None,
+        sync_status: Some(sync_status.to_string()),
+        sync_error: warning.clone(),
         pools: merged_pools,
     };
 
-    let saved = store.upsert_account_from_batch(batch_input, account_id, now)?;
+    let existing_id = existing_acc.as_ref().map(|a| a.id.as_str());
+    let saved = store.upsert_account_from_batch(batch_input, existing_id.or(account_id), now)?;
     let summary = if summary_parts.is_empty() {
         "已同步真实额度".to_string()
     } else {
@@ -807,11 +833,11 @@ pub fn merge_parsed_results_into_store(
     };
 
     Ok(MergeOutcome {
-        status: MergeStatus::Synced,
+        status,
         account_id: Some(saved.id),
         account_key: saved.account_key.or(Some(account_key)),
-        summary,
-        error: None,
+        summary: warning.clone().unwrap_or(summary),
+        error: warning,
         pools_merged,
     })
 }
@@ -1335,7 +1361,11 @@ async fn collect_single_account_headless(
         )
         .await?;
 
-        let mut urls = vec![GEMINI_USAGE_URL, AI_CREDITS_URL, GOOGLE_ONE_URL];
+        let mut urls = vec![
+            GEMINI_USAGE_URL, GOOGLE_ONE_URL, AI_CREDITS_URL, "https://flow.google.com/",
+            "https://colab.research.google.com/signup", "https://me.developers.google.com/benefits",
+            "https://aistudio.google.com/billing",
+        ];
         if include_cloud_billing {
             urls.push(CLOUD_BILLING_URL);
         }
@@ -1353,6 +1383,11 @@ async fn collect_single_account_headless(
                 continue;
             }
             if let Ok(parsed) = cdp.ensure_parsers_and_capture(&runtime, job_id).await {
+                // A separate product may require onboarding even after Google login succeeds.
+                if url != GEMINI_USAGE_URL && (parsed.blocked || login_email(&parsed).is_none()) {
+                    if parsed.block_reason.as_deref() == Some("captcha") { break; }
+                    continue;
+                }
                 let blocked = parsed.blocked;
                 results.push(parsed);
                 if blocked {
@@ -1376,7 +1411,7 @@ async fn collect_single_account_headless(
         }
         Err(_) => {
             chrome.force_kill();
-            bail!("单账号静默采集超时（25s）")
+            bail!("单账号静默采集超时（90s）")
         }
     }
 }
@@ -1468,15 +1503,15 @@ where
     Ok(())
 }
 
-async fn move_profile_directory(from_dir: &Path, to_dir: &Path) {
-    let _ = move_profile_directory_with_rename(
+async fn move_profile_directory(from_dir: &Path, to_dir: &Path) -> Result<()> {
+    move_profile_directory_with_rename(
         from_dir,
         to_dir,
         8,
         Duration::from_millis(300),
         |src, dst| std::fs::rename(src, dst),
     )
-    .await;
+    .await
 }
 
 fn emit_notify<R: Runtime>(app: &AppHandle<R>, kind: &str, text: impl Into<String>) {
@@ -1486,7 +1521,7 @@ fn emit_notify<R: Runtime>(app: &AppHandle<R>, kind: &str, text: impl Into<Strin
     );
 }
 
-fn broadcast_state<R: Runtime>(app: &AppHandle<R>, ping_cloud: bool) {
+pub(crate) fn broadcast_state<R: Runtime>(app: &AppHandle<R>, ping_cloud: bool) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
@@ -1527,9 +1562,7 @@ async fn run_interactive_connect_job<R: Runtime>(
     ) {
         Ok(c) => c,
         Err(err) => {
-            if relogin_account_id.is_none() {
-                let _ = std::fs::remove_dir_all(&profile_dir);
-            }
+            let _ = std::fs::remove_dir_all(&profile_dir);
             runtime.finish_job(job_id, Some(err.to_string()));
             emit_notify(&app, "error", format!("启动 Chrome 失败: {}", err));
             broadcast_state(&app, false);
@@ -1537,6 +1570,8 @@ async fn run_interactive_connect_job<R: Runtime>(
         }
     };
 
+    runtime.set_progress(job_id, relogin_account_id.clone(), Some("等待 Google 登录 · 请保持独立窗口打开（最长 3 分钟）".into()));
+    broadcast_state(&app, false);
     let mut cdp_opt: Option<CdpClient> = None;
     let mut active_target_id: Option<String> = None;
     let mut collected_results: Vec<ParsedPageResult> = Vec::new();
@@ -1557,7 +1592,20 @@ async fn run_interactive_connect_job<R: Runtime>(
                     break;
                 }
             } else {
-                let preferred = targets.last().unwrap();
+                let Some(preferred) = targets.iter().find(|t| {
+                    t.url.as_deref().is_some_and(|url| {
+                        url.starts_with("https://gemini.google.com/") ||
+                        url.starts_with("https://one.google.com/")
+                    })
+                }) else {
+                    cdp_opt = None;
+                    active_target_id = None;
+                    if sleep_cancellable(Duration::from_millis(500), &runtime, job_id).await {
+                        cancelled = true;
+                        break;
+                    }
+                    continue;
+                };
                 if active_target_id.as_deref() != Some(preferred.id.as_str()) {
                     if let Some(ws_url) = preferred.web_socket_debugger_url.as_deref() {
                         if let Ok(mut client) = CdpClient::connect(ws_url).await {
@@ -1576,16 +1624,18 @@ async fn run_interactive_connect_job<R: Runtime>(
         }
 
         if let Some(cdp) = cdp_opt.as_mut() {
-            if let Ok(parsed) = cdp.ensure_parsers_and_capture(&runtime, job_id).await {
-                if !parsed.blocked && (parsed.detected_email.is_some() || !parsed.pools.is_empty())
-                {
-                    let _ = sleep_cancellable(Duration::from_millis(1400), &runtime, job_id).await;
-                    if let Ok(settled) = cdp.ensure_parsers_and_capture(&runtime, job_id).await {
+            let Ok(parsed) = cdp.ensure_parsers_and_capture(&runtime, job_id).await else {
+                active_target_id = None;
+                let _ = sleep_cancellable(Duration::from_millis(500), &runtime, job_id).await;
+                continue;
+            };
+            if login_email(&parsed).is_some() {
+                let _ = sleep_cancellable(Duration::from_millis(1400), &runtime, job_id).await;
+                if let Ok(settled) = cdp.ensure_parsers_and_capture(&runtime, job_id).await {
+                    if login_email(&settled) == login_email(&parsed) {
                         logged_in_first = Some(settled);
-                    } else {
-                        logged_in_first = Some(parsed);
+                        break;
                     }
-                    break;
                 }
             }
         }
@@ -1598,9 +1648,7 @@ async fn run_interactive_connect_job<R: Runtime>(
 
     if cancelled {
         chrome.close_gracefully(cdp_opt).await;
-        if relogin_account_id.is_none() {
-            let _ = std::fs::remove_dir_all(&profile_dir);
-        }
+        let _ = std::fs::remove_dir_all(&profile_dir);
         runtime.finish_job(job_id, None);
         emit_notify(&app, "info", "已取消 Google 登录");
         broadcast_state(&app, false);
@@ -1609,9 +1657,7 @@ async fn run_interactive_connect_job<R: Runtime>(
 
     let Some(first_parsed) = logged_in_first else {
         chrome.close_gracefully(cdp_opt).await;
-        if relogin_account_id.is_none() {
-            let _ = std::fs::remove_dir_all(&profile_dir);
-        }
+        let _ = std::fs::remove_dir_all(&profile_dir);
         if let Some(relogin_id) = relogin_account_id.as_deref() {
             if let Some(state) = app.try_state::<AppState>() {
                 if let Ok(mut store) = state.store.lock() {
@@ -1684,9 +1730,7 @@ async fn run_interactive_connect_job<R: Runtime>(
     chrome.close_gracefully(cdp_opt).await;
 
     if runtime.is_cancelled(job_id) {
-        if relogin_account_id.is_none() {
-            let _ = std::fs::remove_dir_all(&profile_dir);
-        }
+        let _ = std::fs::remove_dir_all(&profile_dir);
         runtime.finish_job(job_id, None);
         emit_notify(&app, "info", "已取消 Google 采集");
         broadcast_state(&app, false);
@@ -1707,13 +1751,17 @@ async fn run_interactive_connect_job<R: Runtime>(
             runtime.finish_job(job_id, Some("状态锁已损坏".to_string()));
             return;
         };
-        let outcome = merge_parsed_results_into_store(
-            &mut store,
-            relogin_account_id.as_deref(),
-            &fallback_key,
-            &collected_results,
-            Utc::now(),
-        );
+        let outcome = if relogin_account_id.as_ref().is_some_and(|id| !store.state.accounts.iter().any(|a| &a.id == id)) {
+            Err(anyhow!("目标账号已移除"))
+        } else {
+            merge_parsed_results_into_store(
+                &mut store,
+                relogin_account_id.as_deref(),
+                &fallback_key,
+                &collected_results,
+                Utc::now(),
+            )
+        };
         let maybe_final_dir = outcome
             .as_ref()
             .ok()
@@ -1723,33 +1771,36 @@ async fn run_interactive_connect_job<R: Runtime>(
     };
 
     match merge_res {
-        (Ok(outcome), maybe_final_dir) => match outcome.status {
-            MergeStatus::Synced => {
-                if relogin_account_id.is_none() {
-                    if let Some(final_dir) = maybe_final_dir {
-                        move_profile_directory(&profile_dir, &final_dir).await;
+        (Ok(outcome), final_dir) => {
+            let synced = outcome.status == MergeStatus::Synced;
+            // Identity conflicts return no target. A verified login can still lack usage fields.
+            let saved = final_dir.is_some() && collected_results.iter().any(|r| login_email(r).is_some());
+            let mut message = outcome.error.unwrap_or_else(|| format!("已同步 · {}", outcome.summary));
+            let mut failed = !synced;
+            if saved && !synced && relogin_account_id.is_some() {
+                message = "已保存登录，未能读取全部权益。原有额度已保留，可稍后刷新。".into();
+            }
+            if saved {
+                if let Some(dir) = final_dir {
+                    if move_profile_directory(&profile_dir, &dir).await.is_err() {
+                        failed = true;
+                        message = "账号已保存，但未能保存登录状态。请关闭独立窗口后重新连接。".into();
+                        if let (Some(state), Some(id)) = (app.try_state::<AppState>(), outcome.account_id.as_deref()) {
+                            if let Ok(mut store) = state.store.lock() {
+                                let _ = store.mark_account_sync_failure(id, "needs_login", &message, Utc::now());
+                            }
+                        }
                     }
                 }
-                runtime.finish_job(job_id, None);
-                emit_notify(&app, "info", format!("同步完成：{}", outcome.summary));
-                broadcast_state(&app, true);
-            }
-            MergeStatus::NeedsLogin | MergeStatus::Error => {
-                if relogin_account_id.is_none() {
-                    let _ = std::fs::remove_dir_all(&profile_dir);
-                }
-                let err_text = outcome
-                    .error
-                    .unwrap_or_else(|| "未能完成账号采集".to_string());
-                runtime.finish_job(job_id, Some(err_text.clone()));
-                emit_notify(&app, "error", err_text);
-                broadcast_state(&app, false);
-            }
-        },
-        (Err(err), _) => {
-            if relogin_account_id.is_none() {
+            } else {
                 let _ = std::fs::remove_dir_all(&profile_dir);
             }
+            runtime.finish_job(job_id, failed.then(|| message.clone()));
+            emit_notify(&app, if failed { "error" } else { "info" }, message);
+            broadcast_state(&app, saved);
+        }
+        (Err(err), _) => {
+            let _ = std::fs::remove_dir_all(&profile_dir);
             let err_text = format!("保存采集结果失败: {}", err);
             runtime.finish_job(job_id, Some(err_text.clone()));
             emit_notify(&app, "error", err_text);
@@ -1968,12 +2019,8 @@ fn prepare_connect_or_relogin<R: Runtime>(
             .collector
             .try_begin_job(relogin_account_id.clone(), label)?;
 
-        let profile_dir = match relogin_account_id.as_deref() {
-            Some(id) => store.account_profile_dir(id),
-            None => store
-                .profiles_dir()
-                .join(format!("pending-{}", Uuid::new_v4())),
-        };
+        // A wrong sign-in must not replace an existing account's working profile.
+        let profile_dir = store.profiles_dir().join(format!("pending-{}", Uuid::new_v4()));
         let include_cloud_billing = store.config.include_cloud_billing;
         let pinned = state.pinned.load(std::sync::atomic::Ordering::Relaxed);
         let syncing = state
@@ -2011,6 +2058,9 @@ pub fn start_refresh_accounts<R: Runtime>(
     app: &AppHandle<R>,
     account_id: Option<String>,
 ) -> std::result::Result<HudBridgeSnapshot, String> {
+    if account_id.is_none() {
+        crate::agy_poll::start(app);
+    }
     let Some(chrome_path) = detect_local_chrome(None) else {
         return Err("未在本机检测到 Google Chrome 或 Edge 浏览器".to_string());
     };
@@ -2025,6 +2075,21 @@ pub fn start_refresh_accounts<R: Runtime>(
     let _ = store.read_state_with_resets(Utc::now());
     let pinned = state.pinned.load(std::sync::atomic::Ordering::Relaxed);
 
+    let browser_active = crate::chrome_bridge::connected(&store.data_dir);
+    if browser_active {
+        crate::chrome_bridge::request_refresh(&store.data_dir).map_err(|e|e.to_string())?;
+        let fallback_needed = store.state.accounts.iter().any(|a| {
+            account_id.as_ref().is_none_or(|id| id == &a.id)
+                && a.chrome_profile.as_deref() != Some("Chrome 扩展")
+                && store.has_account_profile(&a.id)
+        });
+        if !fallback_needed {
+            let snap=build_snapshot(&mut store,&state.collector.snapshot_state(),pinned,state.cloud_sync_in_flight.load(std::sync::atomic::Ordering::Relaxed))?;
+            drop(store);
+            emit_notify(app,"info","已请求已连接的 Chrome 资料更新，完成后自动显示");
+            return Ok(snap);
+        }
+    }
     let targets: Vec<RefreshTarget> = if let Some(ref target_id) = account_id {
         let Some(acc) = store.state.accounts.iter().find(|a| &a.id == target_id) else {
             return Err(format!("账号不存在: {}", target_id));
@@ -2058,7 +2123,8 @@ pub fn start_refresh_accounts<R: Runtime>(
             .state
             .accounts
             .iter()
-            .filter(|a| store.has_account_profile(&a.id))
+            .filter(|a| store.has_account_profile(&a.id)
+                && (!browser_active || a.chrome_profile.as_deref()!=Some("Chrome 扩展")))
             .map(|acc| RefreshTarget {
                 account_id: acc.id.clone(),
                 account_name: acc.name.clone(),
@@ -2071,10 +2137,13 @@ pub fn start_refresh_accounts<R: Runtime>(
             })
             .collect();
         if list.is_empty() {
+            if crate::agy_bridge::detect_agy_executable().is_some(){
+                return build_snapshot(&mut store,&state.collector.snapshot_state(),pinned,state.cloud_sync_in_flight.load(std::sync::atomic::Ordering::Relaxed));
+            }
             let msg = if store.state.accounts.is_empty() {
-                "尚未添加 Google 账号，请先点击「+」登录"
+                "尚未添加 Google 账号，请先点击「+」"
             } else {
-                "当前设备尚无已登录的本地浏览器配置，请点击「需重登」或「+」登录"
+                "未连接 Chrome，请点 + 连接日常浏览器。"
             };
             return Err(msg.to_string());
         }
@@ -2126,9 +2195,7 @@ pub fn trigger_refresh_all_from_tray<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn trigger_connect_from_tray<R: Runtime>(app: &AppHandle<R>) {
-    if let Err(err) = prepare_connect_or_relogin(app, None) {
-        emit_notify(app, "error", err);
-    }
+    emit_notify(app, "open-add", "");
 }
 
 pub fn cancel_active_jobs<R: Runtime>(app: &AppHandle<R>) {
@@ -2218,8 +2285,7 @@ fn spawn_bootstrap_unmapped_profiles(app: AppHandle, ignore_cloud_guard: bool) {
 pub fn spawn_background_scheduler<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
-        ticker.tick().await; // Skip immediate startup tick
-
+        let mut startup=true;
         loop {
             ticker.tick().await;
             let Some(state) = app.try_state::<AppState>() else {
@@ -2235,7 +2301,7 @@ pub fn spawn_background_scheduler<R: Runtime>(app: AppHandle<R>) {
                     .state
                     .accounts
                     .iter()
-                    .any(|a| store.has_account_profile(&a.id));
+                    .any(|a| store.has_account_profile(&a.id) && a.chrome_profile.as_deref()!=Some("Chrome 扩展"));
                 (
                     store.config.auto_refresh_enabled,
                     store.config.interval_minutes,
@@ -2243,14 +2309,15 @@ pub fn spawn_background_scheduler<R: Runtime>(app: AppHandle<R>) {
                 )
             };
 
-            if !enabled || !has_profiles || detect_local_chrome(None).is_none() {
-                continue;
-            }
-
-            if state.collector.is_auto_refresh_due(interval_minutes) {
+            if enabled && (startup || state.collector.is_auto_refresh_due(interval_minutes)) {
                 state.collector.mark_auto_refresh_now();
-                let _ = start_refresh_accounts(&app, None);
+                if has_profiles || crate::chrome_bridge::connected(&crate::store::resolve_data_dir()) {
+                    let _ = start_refresh_accounts(&app, None);
+                } else {
+                    crate::agy_poll::start(&app);
+                }
             }
+            startup=false;
         }
     });
 }
@@ -2363,6 +2430,8 @@ mod tests {
             plan_tier: "AI Pro".to_string(),
             ecosystem_tags: vec![],
             billing_day: Some(15),
+            renewal_date: None,
+            expiry_date: None,
             monthly_cost: Some(19.99),
             currency: Some("USD".to_string()),
             billing_provider: None,
@@ -2408,7 +2477,7 @@ mod tests {
             "https://gemini.google.com/usage"
         ));
         assert!(!should_block_resource_url(
-            "https://one.google.com/ai/credits"
+            "https://one.google.com/ai/activity"
         ));
         assert!(!should_block_resource_url(
             "https://www.gstatic.com/_/mss/boq-bard-web/_/js/k=boq-bard-web.BardChatUi.js"
@@ -2457,6 +2526,84 @@ mod tests {
         assert_eq!(acc.pools[0].pool_key, "gemini_web");
         assert_eq!(acc.pools[0].percentage, Some(80.0));
         assert!(acc.last_sync_error.is_some());
+    }
+
+    #[test]
+    fn first_login_keeps_confirmed_fields_when_secondary_page_is_blocked() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let pages = vec![
+            ParsedPageResult {
+                source: Some("gemini_web".into()),
+                detected_email: Some("a@example.org".into()),
+                account: ParsedAccountMeta { plan_tier: Some("AI Plus".into()), ..Default::default() },
+                pools: vec![serde_json::from_str(r#"{"poolKey":"gemini_web","mode":"status","percentage":24}"#).unwrap()],
+                ..Default::default()
+            },
+            ParsedPageResult { blocked: true, ..Default::default() },
+        ];
+        merge_parsed_results_into_store(&mut store, None, "", &pages, Utc::now()).unwrap();
+        let saved = &store.state.accounts[0];
+        assert_eq!(saved.plan_tier, "AI Plus");
+        assert_eq!(saved.pools[0].percentage, Some(24.0));
+        assert_eq!(saved.sync_status, "needs_login");
+        assert!(saved.last_synced_at.is_none());
+    }
+
+    #[test]
+    fn login_keeps_identified_account_when_no_quota_is_visible() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let user = ParsedPageResult {
+            source: Some("gemini_web".into()),
+            detected_email: Some("A@Example.org".into()),
+            ..Default::default()
+        };
+        let result = merge_parsed_results_into_store(
+            &mut store, None, "account:pending", &[user.clone()], Utc::now()
+        ).unwrap();
+        assert!(result.account_id.is_some());
+        let reloaded = AppStore::load_from_dir(dir.path()).unwrap();
+        let acc = &reloaded.state.accounts[0];
+        assert_eq!(acc.email_hint.as_deref(), Some("a@example.org"));
+        assert_eq!(acc.plan_tier, "Custom");
+        assert!(acc.last_synced_at.is_none() && acc.pools.is_empty());
+        assert_eq!(acc.sync_status, "stale");
+        let blocked = ParsedPageResult {
+            blocked: true,
+            detected_email: Some("other@example.org".into()),
+            ..Default::default()
+        };
+        let empty = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(empty.path()).unwrap();
+        merge_parsed_results_into_store(&mut store, None, "", &[blocked.clone()], Utc::now()).unwrap();
+        assert!(store.state.accounts.is_empty());
+        merge_parsed_results_into_store(&mut store, None, "", &[user, blocked], Utc::now()).unwrap();
+        assert_eq!(store.state.accounts[0].email_hint.as_deref(), Some("a@example.org"));
+        assert_eq!(store.state.accounts[0].sync_status, "needs_login");
+    }
+
+    #[test]
+    fn wrong_login_or_mixed_pages_cannot_replace_another_accounts_data() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let original = sample_account("a", "a@example.org", "Alpha", "#3B82F6");
+        store.state.accounts.push(original.clone());
+        let parsed = |email: &str| ParsedPageResult {
+            source: Some("google_one".into()),
+            detected_email: Some(email.into()),
+            account: ParsedAccountMeta { plan_tier: Some("AI Ultra".into()), ..Default::default() },
+            ..Default::default()
+        };
+        let other = parsed("b@example.org");
+        let res = merge_parsed_results_into_store(&mut store, Some("a"), "", &[other.clone()], Utc::now()).unwrap();
+        assert_ne!(res.status, MergeStatus::Synced);
+        let res = merge_parsed_results_into_store(&mut store, None, "", &[other, parsed("a@example.org")], Utc::now()).unwrap();
+        assert_ne!(res.status, MergeStatus::Synced);
+        assert_eq!(store.state.accounts.len(), 1);
+        assert_eq!(store.state.accounts[0].email_hint, original.email_hint);
+        assert_eq!(store.state.accounts[0].plan_tier, original.plan_tier);
+        assert_eq!(store.state.accounts[0].pools, original.pools);
     }
 
     #[test]
@@ -2554,6 +2701,8 @@ mod tests {
                     monthly_cost: None,
                     currency: None,
                     billing_day: Some(20),
+                    renewal_date: None,
+                    expiry_date: None,
                     billing_provider: Some("Apple App Store".to_string()),
                 },
                 pools: vec![],
@@ -2667,7 +2816,7 @@ mod tests {
         std::fs::create_dir_all(&existing_to).unwrap();
         std::fs::write(existing_to.join("Cookies"), b"keep-me").unwrap();
 
-        move_profile_directory(&missing_from, &existing_to).await;
+        assert!(move_profile_directory(&missing_from, &existing_to).await.is_err());
 
         assert!(
             existing_to.join("Cookies").exists(),
@@ -2685,7 +2834,7 @@ mod tests {
         std::fs::write(from_dir.join("Cookies"), b"new-session").unwrap();
         std::fs::write(to_dir.join("OldCookie"), b"old-session").unwrap();
 
-        move_profile_directory(&from_dir, &to_dir).await;
+        move_profile_directory(&from_dir, &to_dir).await.unwrap();
 
         assert!(!from_dir.exists());
         assert_eq!(std::fs::read(to_dir.join("Cookies")).unwrap(), b"new-session");

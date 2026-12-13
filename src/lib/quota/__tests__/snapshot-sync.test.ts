@@ -1,3 +1,4 @@
+import { verifiedAgyBatch } from "@/lib/collector/agy-probe";
 import { randomUUID } from "node:crypto";
 import type { Account, PrismaClient, QuotaPool } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -5,6 +6,41 @@ import {
   applyBatchSyncToDatabase,
   applySnapshotSyncToDatabase,
 } from "@/lib/quota/sync-service";
+
+describe("independent Antigravity sources", () => {
+  const login = (email: string) => `Signed in as ${email} (Google OAuth).`;
+  const report = (fraction: number, email?: string) => JSON.stringify({
+    status: "SUCCESS", command: { name: "usage", data: { email, groups: [
+      { buckets: [{ id: "gemini-5h", remaining_fraction: fraction }] },
+    ] } },
+  });
+
+  it("routes three independent accounts and a repeated source by verified identity", async () => {
+    const emails = ["a@example.org","b@example.org","c@example.org"];
+    const rows = emails.map(email => makeAccountRow({id:randomUUID(),accountKey:email,emailHint:email}));
+    const google = makePoolRow({accountId:rows[0]!.id,poolKey:"gemini_web",percentage:81});
+    const {db,accounts,pools} = createInMemoryPrisma({accounts:rows,pools:[google]});
+    for (const [index, fraction] of [[2,0.3],[0,0.5],[1,0.7],[0,0]] as const) {
+      const email = emails[index]!;
+      const batch = verifiedAgyBatch(login(email.toUpperCase()), report(fraction), login(email), email);
+      await applyBatchSyncToDatabase(batch, {db});
+    }
+    expect(accounts).toHaveLength(3);
+    expect(pools).toHaveLength(4);
+    expect(rows.map(a => pools.find(p => p.accountId === a.id && p.poolKey === "ag_gemini")?.percentage))
+      .toEqual([0,70,30]);
+    expect(google.percentage).toBe(81);
+  });
+
+  it("rejects switched accounts, wrong bindings, signed out or empty responses", () => {
+    const a=login("a@example.org"), b=login("b@example.org");
+    expect(()=>verifiedAgyBatch(a,report(1),b)).toThrow();
+    expect(()=>verifiedAgyBatch(a,report(1),a,"b@example.org")).toThrow();
+    expect(()=>verifiedAgyBatch(a,report(1,"b@example.org"),a)).toThrow();
+    expect(()=>verifiedAgyBatch("Signed out",report(1),a)).toThrow();
+    expect(()=>verifiedAgyBatch(a,"{}",a)).toThrow();
+  });
+});
 
 type AccountRow = Account;
 type PoolRow = QuotaPool;
@@ -84,6 +120,8 @@ function createInMemoryPrisma(initial: {
           planTier: (args.data.planTier as string | undefined) ?? "AI Pro",
           ecosystemTagsJson:
             (args.data.ecosystemTagsJson as string | undefined) ?? "[]",
+          renewalDate: (args.data.renewalDate as string | undefined) ?? null,
+          expiryDate: (args.data.expiryDate as string | undefined) ?? null,
           billingDay: (args.data.billingDay as number | null | undefined) ?? null,
           monthlyCost:
             (args.data.monthlyCost as number | null | undefined) ?? null,
@@ -256,6 +294,8 @@ function makeAccountRow(overrides: Partial<AccountRow>): AccountRow {
     colorTag: overrides.colorTag ?? "#3B82F6",
     planTier: overrides.planTier ?? "AI Pro",
     ecosystemTagsJson: overrides.ecosystemTagsJson ?? "[]",
+    renewalDate: overrides.renewalDate ?? null,
+    expiryDate: overrides.expiryDate ?? null,
     billingDay: overrides.billingDay ?? 15,
     monthlyCost: overrides.monthlyCost ?? 19.99,
     currency: overrides.currency ?? "USD",
@@ -387,6 +427,7 @@ describe("applySnapshotSyncToDatabase", () => {
             monthlyCost: null,
             currency: "USD",
             billingDay: 18,
+            renewalDate: "2027-02-18",
             syncStatus: "synced",
             sortOrder: 0,
             pools: [
@@ -440,6 +481,7 @@ describe("applySnapshotSyncToDatabase", () => {
       planTier: "AI Ultra",
       billingProvider: "Apple App Store",
       billingDay: 18,
+      renewalDate: "2027-02-18",
     });
 
     const alphaPools = pools.filter((p) => p.accountId === accAlphaId);
@@ -476,6 +518,16 @@ describe("applySnapshotSyncToDatabase", () => {
     expect(res.created).toBe(true);
     expect(res.account.billingProvider).toBe("Google Play");
     expect(accounts[0]?.billingProvider).toBe("Google Play");
+  });
+
+  it("does not replace a web login error with the result of an Antigravity CLI refresh", async () => {
+    const initial = makeAccountRow({ accountKey: "a@x.org", syncStatus: "needs_login", lastSyncError: "expired" });
+    const { db, accounts } = createInMemoryPrisma({ accounts: [initial], pools: [] });
+    await applyBatchSyncToDatabase({
+      mode: "batch", source: "agy_cli", accountKey: "a@x.org", syncStatus: "synced",
+      pools: [{ poolKey: "ag_gemini", category: "antigravity", percentage: 51 }],
+    }, { db });
+    expect(accounts[0]).toMatchObject({ syncStatus: "needs_login", lastSyncError: "expired" });
   });
 
   it("allows empty accounts prune when confirmEmptyPrune is explicitly true", async () => {

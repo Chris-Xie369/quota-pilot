@@ -11,6 +11,32 @@ export function parseGoogleAiCreditsSnapshot(snapshot, now = new Date()) {
   const body = typeof snapshot?.bodyText === "string" ? snapshot.bodyText : "";
   const detectedEmail = extractDetectedEmail(snapshot, "google_ai_credits");
   const warnings = [];
+  if (snapshot.url?.includes("/ai/activity")) {
+    const pools = [];
+    const fields = [
+      ["ai_credits","AI 点数", /(?:^|\n)\s*(?:AI 点数|AI 积分|AI credits)\s*[:：]?\s*([\d,]+)(?=\s|$)/i],
+      ["flow_credits","Google Flow 点数", /(?:^|\n)\s*(?:(?:Google )?Flow (?:点数|积分|credits))\s*[:：]?\s*([\d,]+)(?=\s|$)/i],
+    ];
+    for (const [poolKey,name,pattern] of fields) {
+      const matched = body.match(pattern);
+      if (!matched) continue;
+      const remainingValue = parseLocaleNumber(matched[1]);
+      if (remainingValue == null) continue;
+      const pool = {poolKey,name,category:"credits",layer:"core",mode:"numeric",unit:"Credits",remainingValue,resetType:"manual",quickStep:50};
+      if (poolKey === "flow_credits") {
+        const refresh = body.slice(matched.index, matched.index+140).match(/(?:下次刷新|下次重置|next refresh)[:：\s]*([^\n]+)/i);
+        const date = refresh && parseDateAndDay(refresh[1],now);
+        if (date?.iso) pool.nextResetAt=date.iso;
+      }
+      pools.push(pool);
+    }
+    if(pools.length) return {source:"google_ai_credits",matched:true,detectedEmail,account:{},pools,
+      summary:pools.map(p=>p.name+" "+p.remainingValue).join(" · "),warnings};
+    // Do not read individual spending entries or purchase offers as the current balance.
+    if (/点数活动记录|credit[s]? activity/i.test(body)) return {
+      source:"google_ai_credits",matched:false,detectedEmail,account:{},pools:[],summary:"未读取到点数余额",warnings
+    };
+  }
 
   let remainingValue = null;
   let totalValue = null;
@@ -93,7 +119,7 @@ export function parseGoogleAiCreditsSnapshot(snapshot, now = new Date()) {
     unit: "Credits",
     quickStep: 50,
     quickStepSecondary: 100,
-    resetType: "monthly_day",
+    resetType: resetDayOfMonth === null ? "manual" : "monthly_day",
     windowHours: 720,
     windowLabel: "月度",
   };

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { applyDueResets } from "@/lib/quota/reset-engine";
 import { prisma } from "@/lib/prisma";
 import { mapPoolToDto } from "@/lib/quota/mapper";
 import {
@@ -31,6 +32,7 @@ export async function PATCH(
       );
     }
 
+    await applyDueResets(prisma);
     const existing = await prisma.quotaPool.findUnique({ where: { id } });
     if (!existing) {
       return NextResponse.json({ error: "额度池不存在" }, { status: 404 });
@@ -186,6 +188,7 @@ export async function DELETE(
 ) {
   try {
     const { id } = await context.params;
+    await applyDueResets(prisma);
     const existing = await prisma.quotaPool.findUnique({
       where: { id },
       select: { id: true },

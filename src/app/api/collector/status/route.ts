@@ -7,6 +7,7 @@ import {
 import { readCollectorConfig } from "@/lib/collector/config";
 import { getCollectorPublicState } from "@/lib/collector/engine";
 import { ensureCollectorSchedulerStarted } from "@/lib/collector/scheduler";
+import { applyDueResets } from "@/lib/quota/reset-engine";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,7 @@ export async function GET() {
     const config = readCollectorConfig();
     const job = getCollectorPublicState();
 
+    await applyDueResets(prisma);
     const accounts = await prisma.account.findMany({
       select: { id: true },
     });

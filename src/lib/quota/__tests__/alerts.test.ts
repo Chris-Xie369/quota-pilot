@@ -72,6 +72,15 @@ function makeAccount(overrides: Partial<AccountDto>): AccountDto {
 }
 
 describe("computeAlerts", () => {
+  it("uses exact local calendar days and never repeats a past renewal monthly", () => {
+    const now = new Date("2026-12-10T17:00:00Z");
+    expect(computeAlerts([makeAccount({ renewalDate: "2027-12-12" })], BASE_SETTINGS, now, TZ)).toEqual([]);
+    expect(computeAlerts([makeAccount({ renewalDate: "2026-11-12" })], BASE_SETTINGS, now, TZ)).toEqual([]);
+    const expiry = makeAccount({ expiryDate: "2026-12-11" });
+    expect(computeAlerts([expiry], BASE_SETTINGS, now, TZ)[0]?.title).toContain("今日到期");
+    expiry.billingAlertDismissedCycle = "2026-12-11";
+    expect(computeAlerts([expiry], BASE_SETTINGS, now, TZ)).toEqual([]);
+  });
   it("triggers reset_expiring and billing_due alerts within thresholds", () => {
     // 2026-12-10 12:00 Asia/Shanghai
     const now = new Date("2026-12-10T04:00:00.000Z");

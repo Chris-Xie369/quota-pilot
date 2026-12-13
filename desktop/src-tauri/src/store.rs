@@ -26,6 +26,8 @@ struct LegacyCollectorConfig {
 }
 
 pub struct AppStore {
+    pub agy_polling: bool,
+    pub agy_poll_error: Option<String>,
     pub data_dir: PathBuf,
     pub state: LocalState,
     pub config: LocalConfig,
@@ -354,8 +356,13 @@ pub fn apply_due_resets(state: &mut LocalState, now: DateTime<Utc>) -> usize {
             if pool.mode == "status" {
                 pool.status = Some("full".to_string());
             } else {
-                let target_val = pool.total_value.or(pool.remaining_value).unwrap_or(0.0);
-                pool.remaining_value = Some(target_val);
+                if pool.pool_key.starts_with("cloud_grant_") || pool.pool_key.starts_with("colab_expiry_") {
+                    pool.remaining_value = None;
+                    pool.percentage = None;
+                } else {
+                    pool.remaining_value = pool.total_value;
+                    pool.percentage = pool.total_value.filter(|v| *v > 0.0).map(|_| 100.0);
+                }
                 pool.alert_dismissed_cycle = None;
             }
 
@@ -540,6 +547,8 @@ impl AppStore {
 
         let reset_count = apply_due_resets(&mut state, Utc::now());
         let store = Self {
+            agy_polling: false,
+            agy_poll_error: None,
             data_dir,
             state,
             config,
@@ -768,9 +777,58 @@ impl AppStore {
         account_id_hint: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<LocalAccount> {
-        let result = apply_batch_sync_to_state(&mut self.state, input, account_id_hint, now)?;
-        self.save_atomic()?;
+        let mut next = self.state.clone();
+        let result = apply_batch_sync_to_state(&mut next, input, account_id_hint, now)?;
+        write_atomic_json(&self.data_dir.join("state.json"), &next)?;
+        self.state = next;
         Ok(result)
+    }
+
+    pub fn add_local_accounts(&mut self, emails: Vec<String>, now: DateTime<Utc>) -> Result<()> {
+        self.read_state_with_resets(now)?;
+        let mut next = self.state.clone();
+        for raw in emails {
+            let email = raw.trim().to_ascii_lowercase();
+            if !crate::accounts::valid_email(&email) { bail!("邮箱格式不正确"); }
+            if next.accounts.iter().any(|a| [a.email_hint.as_ref(), a.account_key.as_ref()]
+                .into_iter().flatten().any(|s| s.trim().eq_ignore_ascii_case(&email))) {
+                continue;
+            }
+            if next.accounts.len() >= 100 { bail!("最多可保存 100 个账号"); }
+            apply_batch_sync_to_state(&mut next, BatchSyncInput {
+                account_key: email.clone(),
+                source: Some("manual".into()),
+                account: Some(crate::models::BatchAccountMetaInput {
+                    email_hint: Some(email), ..Default::default()
+                }),
+                sync_status: Some("manual".into()), sync_error: None, pools: vec![],
+            }, None, now)?;
+        }
+        if next.accounts.len() == self.state.accounts.len() { bail!("账号已在面板中"); }
+        write_atomic_json(&self.data_dir.join("state.json"), &next)?;
+        self.state = next;
+        Ok(())
+    }
+
+    pub fn add_manual_pool(&mut self, account_id: &str, pool: BatchPoolInput, now: DateTime<Utc>) -> Result<()> {
+        self.read_state_with_resets(now)?;
+        let mut next = self.state.clone();
+        let Some(acc) = next.accounts.iter_mut().find(|a| a.id == account_id) else { bail!("账号不存在"); };
+        if acc.pools.iter().any(|p| p.pool_key == pool.pool_key) { bail!("已有此项额度，请直接点卡片修改"); }
+        let valid = match pool.mode.as_deref() {
+            Some("numeric") => pool.remaining_value.is_some_and(|n| (0.0..=10_000_000.0).contains(&n)),
+            Some("status") => pool.percentage.is_some_and(|n| (0.0..=100.0).contains(&n)),
+            _ => false,
+        };
+        if !valid || pool.pool_key.is_empty() { bail!("请输入有效的剩余额度"); }
+        let mut sort = acc.pools.iter().map(|p| p.sort_order).max().unwrap_or(-1);
+        let now_iso = now.to_rfc3339();
+        upsert_pool_in_account(acc, account_id, pool, &mut sort, now, &now_iso);
+        if let Some(saved) = acc.pools.last_mut() { saved.last_updated_by = "manual".into(); }
+        acc.updated_at = now_iso;
+        write_atomic_json(&self.data_dir.join("state.json"), &next)?;
+        self.state = next;
+        Ok(())
     }
 
     pub fn rename_account(
@@ -782,7 +840,8 @@ impl AppStore {
         apply_due_resets(&mut self.state, now);
         let now_iso = now.to_rfc3339();
 
-        let Some(acc) = self.state.accounts.iter_mut().find(|a| a.id == account_id) else {
+        let mut next = self.state.clone();
+        let Some(acc) = next.accounts.iter_mut().find(|a| a.id == account_id) else {
             bail!("账号不存在: {}", account_id);
         };
 
@@ -817,9 +876,32 @@ impl AppStore {
                 acc.plan_tier = tier;
             }
         }
+        if let Some(day) = patch.billing_day {
+            if day.is_some_and(|d| !(1..=31).contains(&d)) { bail!("扣费日应为 1 至 31"); }
+            acc.billing_day = day;
+        }
+        if let Some(value) = patch.renewal_date { acc.renewal_date = value; }
+        if let Some(value) = patch.expiry_date { acc.expiry_date = value; }
+        if acc.renewal_date.is_some() && acc.expiry_date.is_some() {
+            bail!("请选择续费或到期中的一种");
+        }
+        if let Some(date) = acc.renewal_date.as_ref().or(acc.expiry_date.as_ref()) {
+            if date.len() != 10 || NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+                bail!("订阅日期无效");
+            }
+        }
+        if let Some(cost) = patch.monthly_cost {
+            if cost.is_some_and(|v| !(0.0..=100_000.0).contains(&v)) { bail!("月费超出范围"); }
+            acc.monthly_cost = cost;
+        }
+        if let Some(currency) = patch.currency {
+            if !matches!(currency.as_str(), "USD" | "CNY") { bail!("不支持的币种"); }
+            acc.currency = Some(currency);
+        }
         acc.updated_at = now_iso;
         let updated = acc.clone();
-        self.save_atomic()?;
+        write_atomic_json(&self.data_dir.join("state.json"), &next)?;
+        self.state = next;
         Ok(updated)
     }
 
@@ -839,8 +921,10 @@ impl AppStore {
             acc.sort_order = idx as i32;
         }
 
+        if self.state.agy_verified_id.as_deref()==Some(account_id) { self.state.agy_verified_id=None; }
         if self.config.agy_bound_account_id.as_deref() == Some(account_id) {
             self.config.agy_bound_account_id = None;
+            self.config.agy_binding_confirmed = false;
             self.save_config_atomic()?;
         }
 
@@ -942,7 +1026,8 @@ impl AppStore {
                 else {
                     bail!("账号不存在: {}", input.account_id);
                 };
-                let cycle_key = get_billing_cycle_key(acc.billing_day.unwrap_or(1), now);
+                let cycle_key = acc.expiry_date.clone().or_else(|| acc.renewal_date.clone())
+                    .unwrap_or_else(|| get_billing_cycle_key(acc.billing_day.unwrap_or(1), now));
                 acc.billing_alert_dismissed_cycle = Some(cycle_key);
             }
             other => bail!("不支持的提醒类型: {}", other),
@@ -979,6 +1064,10 @@ impl AppStore {
             next.tray_show_remaining = v;
         }
         if let Some(v) = patch.agy_bound_account_id {
+            if v.as_ref().is_some_and(|id| !self.state.accounts.iter().any(|a| &a.id == id)) {
+                bail!("Antigravity 目标账号已移除");
+            }
+            next.agy_binding_confirmed = v.is_some();
             next.agy_bound_account_id = v;
         }
         if let Some(v) = patch.cloud_sync_url {
@@ -1084,6 +1173,8 @@ impl AppStore {
                 plan_tier: acc_in.plan_tier,
                 ecosystem_tags: acc_in.ecosystem_tags,
                 billing_day: acc_in.billing_day,
+                renewal_date: acc_in.renewal_date,
+                expiry_date: acc_in.expiry_date,
                 monthly_cost: acc_in.monthly_cost,
                 currency: acc_in.currency.or_else(|| Some("USD".to_string())),
                 billing_provider: acc_in.billing_provider,
@@ -1172,6 +1263,7 @@ pub(crate) fn apply_batch_sync_to_state(
         false
     };
 
+    let agy_only = matches!(input.source.as_deref(), Some("statusline" | "stop_hook" | "agy_cli"));
     let account_idx = if let Some(idx) = found_idx {
         let acc = &mut state.accounts[idx];
         if can_upgrade_key {
@@ -1196,15 +1288,22 @@ pub(crate) fn apply_batch_sync_to_state(
             if let Some(v) = &meta.currency {
                 acc.currency = Some(v.clone());
             }
+            if meta.renewal_date.is_some() || meta.expiry_date.is_some() {
+                acc.renewal_date = meta.renewal_date.clone();
+                acc.expiry_date = meta.expiry_date.clone();
+            }
             if let Some(v) = meta.billing_day {
                 acc.billing_day = Some(v);
             }
         }
-        if sync_status == "synced" {
-            acc.last_synced_at = Some(now_iso.clone());
+        // Google browser login and its last successful refresh belong to the web collector.
+        if !agy_only {
+            if sync_status == "synced" {
+                acc.last_synced_at = Some(now_iso.clone());
+            }
+            acc.sync_status = sync_status.clone();
+            acc.last_sync_error = input.sync_error.clone();
         }
-        acc.sync_status = sync_status.clone();
-        acc.last_sync_error = input.sync_error.clone();
         acc.updated_at = now_iso.clone();
         idx
     } else {
@@ -1241,9 +1340,11 @@ pub(crate) fn apply_batch_sync_to_state(
             color_tag: color_tag.to_string(),
             plan_tier: meta
                 .and_then(|m| m.plan_tier.clone())
-                .unwrap_or_else(|| "AI Pro".to_string()),
+                .unwrap_or_else(|| "Custom".to_string()),
             ecosystem_tags: Vec::new(),
             billing_day: meta.and_then(|m| m.billing_day),
+            renewal_date: meta.and_then(|m| m.renewal_date.clone()),
+            expiry_date: meta.and_then(|m| m.expiry_date.clone()),
             monthly_cost: meta.and_then(|m| m.monthly_cost),
             currency: Some(
                 meta.and_then(|m| m.currency.clone())
@@ -1251,12 +1352,12 @@ pub(crate) fn apply_batch_sync_to_state(
             ),
             billing_provider: meta.and_then(|m| m.billing_provider.clone()),
             billing_alert_dismissed_cycle: None,
-            last_synced_at: if sync_status == "synced" {
+            last_synced_at: if !agy_only && sync_status == "synced" {
                 Some(now_iso.clone())
             } else {
                 None
             },
-            sync_status,
+            sync_status: if agy_only { "manual".into() } else { sync_status },
             last_sync_error: input.sync_error.clone(),
             sort_order: next_sort,
             created_at: now_iso.clone(),
@@ -1422,7 +1523,7 @@ fn upsert_pool_in_account(
         }
     } else {
         let rem = pool_in.remaining_value.or(pool_in.total_value).unwrap_or(0.0);
-        let tot = pool_in.total_value.unwrap_or(rem);
+        let tot = pool_in.total_value.unwrap_or(0.0);
         if tot > 0.0 && pct.is_none() {
             pct = Some(clamp_percentage((rem / tot) * 100.0));
         }
@@ -1449,16 +1550,17 @@ fn upsert_pool_in_account(
     });
 
     let rem_val = if inferred_mode == "numeric" {
-        Some(round_4(pool_in.remaining_value.unwrap_or(0.0)))
+        pool_in.remaining_value.map(round_4)
     } else {
         None
     };
     let tot_val = if inferred_mode == "numeric" {
-        Some(pool_in.total_value.or(pool_in.remaining_value).unwrap_or(0.0))
+        pool_in.total_value
     } else {
         None
     };
 
+    let dated_grant = pool_in.pool_key.starts_with("cloud_grant_") || pool_in.pool_key.starts_with("colab_expiry_");
     acc.pools.push(LocalPool {
         id: Uuid::new_v4().to_string(),
         account_id: account_id.to_string(),
@@ -1482,7 +1584,7 @@ fn upsert_pool_in_account(
         window_hours: pool_in.window_hours,
         window_label: pool_in.window_label,
         next_reset_at: next_reset,
-        alert_days_before_reset: if reset_type == "monthly_day" { 5 } else { 0 },
+        alert_days_before_reset: if reset_type == "monthly_day" || dated_grant { 5 } else { 0 },
         alert_dismissed_cycle: None,
         sort_order: *max_sort,
         last_updated_by: "api".to_string(),
@@ -1558,6 +1660,8 @@ mod tests {
             plan_tier: "AI Pro".to_string(),
             ecosystem_tags: vec![],
             billing_day: Some(15),
+            renewal_date: None,
+            expiry_date: None,
             monthly_cost: Some(19.99),
             currency: Some("USD".to_string()),
             billing_provider: None,
@@ -1657,6 +1761,56 @@ mod tests {
             .map(|p| p.last_updated_by.as_str())
             .collect();
         assert_eq!(remaining_keys, vec!["api", "auto_reset"]);
+    }
+
+    #[test]
+    fn manual_accounts_are_unique_and_only_explicit_quota_values_are_saved() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let now = Utc::now();
+        store.add_local_accounts(vec!["A@example.org".into(), "a@example.org".into(), "b@example.org".into()], now).unwrap();
+        assert_eq!(store.state.accounts.len(), 2);
+        let a = store.state.accounts[0].clone();
+        assert!(a.pools.is_empty() && a.last_synced_at.is_none());
+        assert_eq!(a.sync_status, "manual");
+        assert!(store.add_local_accounts(vec!["c@example.org".into(), "bad".into()], now).is_err());
+        assert_eq!(store.state.accounts.len(), 2);
+        let pool = serde_json::from_str::<BatchPoolInput>(r#"{"poolKey":"colab_cu","name":"Colab","category":"colab","unit":"CU","mode":"numeric","remainingValue":0,"resetType":"manual"}"#).unwrap();
+        store.add_manual_pool(&a.id, pool.clone(), now).unwrap();
+        assert!(store.add_manual_pool(&a.id, pool, now).is_err());
+        let saved = AppStore::load_from_dir(dir.path()).unwrap();
+        let p = &saved.state.accounts[0].pools[0];
+        assert_eq!(p.remaining_value, Some(0.0));
+        assert_eq!(p.total_value, None);
+        assert_eq!(p.last_updated_by, "manual");
+        assert!(saved.state.accounts[1].pools.is_empty());
+    }
+
+    #[test]
+    fn exact_subscription_dates_survive_edit_and_backup_restore() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let now = Utc::now();
+        store.state.accounts.push(sample_account("a", vec![]));
+        let patch = serde_json::from_str(r#"{"expiryDate":"2028-02-29","billingDay":null}"#).unwrap();
+        store.rename_account("a", patch, now).unwrap();
+        let backup = store.export_backup_json(now).unwrap();
+        store.import_backup_json(&backup, now).unwrap();
+        assert_eq!(store.state.accounts[0].expiry_date.as_deref(), Some("2028-02-29"));
+        assert_eq!(store.state.accounts[0].billing_day, None);
+    }
+
+    #[test]
+    fn unknown_total_is_not_refilled_from_an_old_balance() {
+        let mut state = LocalState::default();
+        let mut p = sample_pool("p", "a", "colab_cu", "numeric", "manual", "manual");
+        p.total_value = None;
+        p.remaining_value = Some(37.0);
+        p.next_reset_at = Some("2026-01-01T00:00:00Z".into());
+        state.accounts.push(sample_account("a", vec![p]));
+        apply_due_resets(&mut state, Utc.with_ymd_and_hms(2026, 1, 2, 0, 0, 0).unwrap());
+        assert!(state.accounts[0].pools[0].remaining_value.is_none());
+        assert!(state.accounts[0].pools[0].percentage.is_none());
     }
 
     #[test]

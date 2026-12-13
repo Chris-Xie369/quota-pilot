@@ -2,15 +2,15 @@
 
 import * as React from "react";
 import {
-  Cloud,
   Copy,
   CreditCard,
   LogIn,
   RefreshCw,
-  Sparkles,
 } from "lucide-react";
 import {
   computeAccountRingMetrics,
+  isWeeklyPool,
+  isShortWindowPool,
   resolveAccountCloudPool,
   resolveAccountCreditsPool,
 } from "@/lib/quota/hud-metrics";
@@ -41,6 +41,7 @@ import {
 
 interface HudAccountRowProps {
   account: AccountDto;
+  marked: boolean;
   now: Date;
   filter: HudFilterMode;
   isDark: boolean;
@@ -51,6 +52,7 @@ interface HudAccountRowProps {
   orderedAccountIds: string[];
   accountIndex: number;
   onSelectPool: (accountId: string, pool: QuotaPoolDto) => void;
+  onManage: () => void;
   onCloseDetail: () => void;
   onCopyEmail: (email: string, account: AccountDto) => void;
   onNotify: (kind: "info" | "error", text: string) => void;
@@ -65,7 +67,7 @@ function shortTierLabel(tier: PlanTier): string {
     case "AI Plus":
       return "Plus";
     default:
-      return "Free";
+      return "未识别";
   }
 }
 
@@ -84,7 +86,7 @@ function formatCompactCloud(pool: QuotaPoolDto | null): string | null {
   if (!pool || pool.remainingValue === null || pool.remainingValue === undefined) {
     return null;
   }
-  return `Cloud $${formatNumberCompact(pool.remainingValue)}`;
+  return `${pool.poolKey === "api_credit" ? "API" : "Cloud"} ${formatCurrency(pool.remainingValue, pool.unit)}`;
 }
 
 function hasNumericRemaining(pool: QuotaPoolDto | null): pool is QuotaPoolDto & {
@@ -106,6 +108,7 @@ function hasNumericRemaining(pool: QuotaPoolDto | null): pool is QuotaPoolDto & 
  */
 export function HudAccountRow({
   account,
+  marked,
   now,
   filter,
   isDark,
@@ -116,30 +119,34 @@ export function HudAccountRow({
   orderedAccountIds,
   accountIndex,
   onSelectPool,
+  onManage,
   onCloseDetail,
   onCopyEmail,
   onNotify,
 }: HudAccountRowProps) {
   const isWeb = adapter.mode === "web";
-  const ringMetrics = React.useMemo(
-    () => computeAccountRingMetrics(account, now),
-    [account, now],
-  );
   const visibleBars = React.useMemo(
     () => filterAccountPoolsForHudTab(account.pools, filter),
     [account.pools, filter],
   );
+  const benefits = filterAccountPoolsForHudTab(account.pools,"benefits");
+  const agCurrent = bridgeStatus?.agyVerifiedId === account.id;
+  const agTime = account.pools.filter(p => p.category==="antigravity" && p.lastUpdatedBy==="api")
+    .reduce((t,p)=>Math.max(t,Date.parse(p.updatedAt)||0),0);
+  const agAge = agTime ? formatSyncAgo(new Date(agTime).toISOString(),now) : null;
+  const agNote = agCurrent ? "本机 CLI" + (agAge ? " · "+agAge : "")
+    : agAge ? "上次记录 · "+agAge : "此账号未登录本机 CLI";
+  const ringMetrics = React.useMemo(
+    () => computeAccountRingMetrics({ ...account, pools: visibleBars }, now),
+    [account, visibleBars, now],
+  );
   const creditsPool = React.useMemo(
-    () => resolveAccountCreditsPool(account.pools),
-    [account.pools],
+    () => resolveAccountCreditsPool(account.pools.filter(p =>
+      filter === "gemini" ? p.poolKey !== "ag_ai_credits" : filter === "agy" ? p.poolKey === "ag_ai_credits" : true)),
+    [account.pools, filter],
   );
   const cloudPool = React.useMemo(
     () => resolveAccountCloudPool(account.pools),
-    [account.pools],
-  );
-  const colabPool = React.useMemo(
-    () =>
-      account.pools.find((p) => p.enabled && p.category === "colab") ?? null,
     [account.pools],
   );
   const billing = React.useMemo(
@@ -152,7 +159,7 @@ export function HudAccountRow({
     [account.pools, selectedPoolId],
   );
 
-  const isAgyLive = isAccountAgyLive(account, bridgeStatus);
+  const isAgyLive = agCurrent || (isWeb && isAccountAgyLive(account, bridgeStatus));
 
   const runSafe = (fn?: () => Promise<void> | void) => {
     if (!fn) return;
@@ -161,11 +168,22 @@ export function HudAccountRow({
     );
   };
 
+  const [updating, setUpdating] = React.useState(false);
+  const quickUpdate = async (pool: QuotaPoolDto, patch: Parameters<NonNullable<HudHostAdapter["onUpdatePool"]>>[1]) => {
+    if (updating || !adapter.onUpdatePool) return;
+    setUpdating(true);
+    try { await adapter.onUpdatePool(pool, patch); }
+    finally { setUpdating(false); }
+  };
+
   const isRefreshingThis =
     Boolean(bridgeStatus?.collectorBusy) &&
     bridgeStatus?.refreshingAccountId === account.id;
 
-  const syncAgo = formatSyncAgo(account.lastSyncedAt, now);
+  const latest = visibleBars.reduce((time, p) =>
+    p.lastUpdatedBy === "api" ? Math.max(time, Date.parse(p.updatedAt) || 0) : time, 0);
+  const syncAgo = formatSyncAgo(filter === "agy" || filter === "gemini"
+    ? latest ? new Date(latest).toISOString() : null : account.lastSyncedAt, now);
   const creditsText = formatCompactCredits(creditsPool);
   const cloudText = formatCompactCloud(cloudPool);
 
@@ -195,7 +213,21 @@ export function HudAccountRow({
             : "border-emerald-600/30 bg-emerald-500/10 text-emerald-700"
           : "border-[var(--qp-border)] bg-[var(--qp-surface-2)] text-[var(--qp-text-muted)]";
 
+  const fromChrome = account.chromeProfile === "Chrome 扩展";
+  const openUsage = () => runSafe(() => adapter.onOpenSource?.("gemini", account.id));
   const renderSyncBadge = () => {
+    if (filter === "agy" || (agCurrent && !bridgeStatus?.verifiedGoogleIds?.includes(account.id))) {
+      return <span className="shrink-0 text-[11px] text-[var(--qp-text-muted)]">
+        {agNote}
+      </span>;
+    }
+    if (adapter.onOpenSource && (fromChrome || account.syncStatus === "needs_login" ||
+        !bridgeStatus?.localProfileIds?.includes(account.id))) {
+      return <button type="button" className="inline-flex h-6 shrink-0 cursor-pointer items-center text-[11px] font-medium text-[var(--qp-accent)]"
+        title="在日常 Chrome 中打开 Gemini 用量页" onClick={openUsage}>
+        {fromChrome && syncAgo ? "Chrome · " + syncAgo : account.syncStatus === "needs_login" ? "打开登录" : "查看用量"}
+      </button>;
+    }
     if (account.syncStatus === "needs_login") {
       if (adapter.onReloginAccount) {
         return (
@@ -213,7 +245,7 @@ export function HudAccountRow({
             )}
           >
             <LogIn className="h-3 w-3" />
-            <span>需重登</span>
+            <span>Google 需重登</span>
           </button>
         );
       }
@@ -228,27 +260,21 @@ export function HudAccountRow({
           )}
         >
           <LogIn className="h-3 w-3" />
-          <span>需重登</span>
+          <span>Google 需重登</span>
         </span>
       );
     }
 
-    if (isAgyLive && (filter === "agy" || filter === "all")) {
-      return (
-        <span
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 text-[11px] font-medium",
-            isDark ? "text-emerald-300" : "text-emerald-700",
-          )}
-        >
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          <span>实时</span>
-        </span>
-      );
+    if (adapter.onReloginAccount && bridgeStatus?.localProfileIds &&
+        !bridgeStatus.localProfileIds.includes(account.id)) {
+      return <button type="button" onClick={onManage} title="查看账号、订阅与连接选项"
+        className="inline-flex h-6 shrink-0 cursor-pointer items-center text-[11px] font-medium text-[var(--qp-accent)]">
+        {syncAgo ? "快照 " + syncAgo : "未连接"}
+      </button>;
     }
 
-    const label = syncAgo
-      ? account.syncStatus === "stale" || (filter === "agy" && !isAgyLive)
+    const label = account.syncStatus === "error" ? "刷新失败" : account.syncStatus === "manual" ? "手动记录" : syncAgo
+      ? account.syncStatus === "stale"
         ? `快照 ${syncAgo}`
         : syncAgo
       : "未同步";
@@ -259,7 +285,7 @@ export function HudAccountRow({
           type="button"
           disabled={Boolean(bridgeStatus?.collectorBusy)}
           onClick={() => runSafe(() => adapter.onRefreshAccount?.(account))}
-          title="静默刷新此账号真实额度"
+          title={account.lastSyncError ?? "刷新此账号的额度"}
           className={cn(
             "inline-flex shrink-0 items-center gap-1 rounded px-1.5 text-[11px] text-[var(--qp-text-muted)] transition-colors hover:bg-[var(--qp-surface-2)] hover:text-[var(--qp-text)] cursor-pointer disabled:opacity-50",
             isWeb ? "min-h-[40px] sm:min-h-[22px]" : "h-[20px]",
@@ -291,21 +317,24 @@ export function HudAccountRow({
           style={{ backgroundColor: account.colorTag || "#06B6D4" }}
           aria-hidden="true"
         />
-        <span className="truncate text-[13px] font-semibold text-[var(--qp-text)]">
-          {account.name}
-        </span>
+        <button type="button" onClick={onManage}
+          aria-label={`管理 ${account.emailHint || account.name}`}
+          title={`${account.emailHint || account.name} · 编辑账号与订阅`}
+          className={cn("min-w-0 cursor-pointer truncate text-[13px] font-semibold hover:text-[var(--qp-accent)]", isWeb ? "min-h-10" : "h-6")}>
+          {account.name === account.emailHint?.split("@")[0] ? account.emailHint : account.name}
+        </button>
         {account.emailHint ? (
           <button
             type="button"
             onClick={() => onCopyEmail(account.emailHint!, account)}
+            aria-label={`复制 ${account.emailHint}`}
             title={`点击复制 ${account.emailHint}`}
             className={cn(
-              "group/email inline-flex max-w-[138px] items-center gap-1 rounded px-1 text-[11px] text-[var(--qp-text-muted)] hover:bg-[var(--qp-surface-2)] hover:text-[var(--qp-text)] cursor-pointer",
+              "group/email inline-flex shrink-0 items-center rounded px-1 text-[11px] text-[var(--qp-text-muted)] hover:bg-[var(--qp-surface-2)] hover:text-[var(--qp-text)] cursor-pointer",
               isWeb ? "min-h-[40px] sm:min-h-[22px]" : "h-[20px]",
             )}
           >
-            <span className="truncate">{account.emailHint}</span>
-            <Copy className="h-2.5 w-2.5 shrink-0 opacity-0 transition-opacity group-hover/email:opacity-80" />
+            <Copy className="h-3 w-3" />
           </button>
         ) : null}
         <span
@@ -327,161 +356,22 @@ export function HudAccountRow({
       className="rounded-xl border px-2.5 py-2 transition-colors"
       style={{
         backgroundColor: "var(--qp-surface)",
-        borderColor: "var(--qp-border)",
+        borderColor: marked ? "var(--qp-accent)" : "var(--qp-border)",
       }}
     >
-      {filter === "benefits" ? (
-        <div className="space-y-2">
-          {renderIdentityLine()}
-
-          <div
-            className={cn(
-              "grid gap-1.5",
-              isWeb ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-3",
-            )}
-          >
-            {/* Card 1: AI Credits */}
-            <button
-              type="button"
-              disabled={!creditsPool}
-              onClick={() => creditsPool && onSelectPool(account.id, creditsPool)}
-              className={cn(
-                "flex flex-col justify-between rounded-lg border px-2.5 py-2 text-left transition-colors",
-                isWeb ? "min-h-[56px]" : "min-h-[52px]",
-                creditsPool
-                  ? "cursor-pointer hover:border-[var(--qp-accent)]"
-                  : "cursor-default opacity-75",
-              )}
-              style={{
-                backgroundColor: "var(--qp-surface-2)",
-                borderColor:
-                  selectedPoolId === creditsPool?.id && creditsPool
-                    ? "var(--qp-accent)"
-                    : "var(--qp-border)",
-              }}
-            >
-              <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--qp-text-muted)]">
-                <span className="inline-flex items-center gap-1">
-                  <Sparkles className="h-3 w-3 text-emerald-400" />
-                  <span>AI Credits</span>
-                </span>
-                {creditsPool?.nextResetAt ? (
-                  <span className="tabular-nums">
-                    ↻{formatCompactCountdown(creditsPool.nextResetAt, now)}
-                  </span>
-                ) : null}
-              </div>
-              <div
-                className={cn(
-                  "mt-1 text-[13px] font-semibold tabular-nums",
-                  hasNumericRemaining(creditsPool)
-                    ? isDark
-                      ? "text-emerald-300"
-                      : "text-emerald-700"
-                    : "text-[var(--qp-text-muted)]",
-                )}
-              >
-                {hasNumericRemaining(creditsPool)
-                  ? `${formatNumberCompact(creditsPool.remainingValue)} Cr`
-                  : "—"}
-              </div>
-            </button>
-
-            {/* Card 2: Cloud & Colab */}
-            <button
-              type="button"
-              disabled={!cloudPool && !colabPool}
-              onClick={() => {
-                const target = cloudPool ?? colabPool;
-                if (target) onSelectPool(account.id, target);
-              }}
-              className={cn(
-                "flex flex-col justify-between rounded-lg border px-2.5 py-2 text-left transition-colors",
-                isWeb ? "min-h-[56px]" : "min-h-[52px]",
-                cloudPool || colabPool
-                  ? "cursor-pointer hover:border-[var(--qp-accent)]"
-                  : "cursor-default opacity-75",
-              )}
-              style={{
-                backgroundColor: "var(--qp-surface-2)",
-                borderColor:
-                  selectedPoolId &&
-                  (selectedPoolId === cloudPool?.id ||
-                    selectedPoolId === colabPool?.id)
-                    ? "var(--qp-accent)"
-                    : "var(--qp-border)",
-              }}
-            >
-              <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--qp-text-muted)]">
-                <span className="inline-flex items-center gap-1">
-                  <Cloud className="h-3 w-3 text-cyan-400" />
-                  <span>Cloud 赠金</span>
-                </span>
-                {cloudPool?.nextResetAt ? (
-                  <span className="tabular-nums">
-                    ↻{formatCompactCountdown(cloudPool.nextResetAt, now)}
-                  </span>
-                ) : null}
-              </div>
-              <div className="mt-1 text-[13px] font-semibold tabular-nums text-[var(--qp-text)]">
-                {hasNumericRemaining(cloudPool)
-                  ? `$${formatNumberCompact(cloudPool.remainingValue)}`
-                  : "—"}
-                {hasNumericRemaining(colabPool) ? (
-                  <span className="ml-1.5 text-[11px] font-normal text-[var(--qp-text-muted)]">
-                    · {formatNumberCompact(colabPool.remainingValue)} CU
-                  </span>
-                ) : null}
-              </div>
-            </button>
-
-            {/* Card 3: Subscription & Billing */}
-            <div
-              className={cn(
-                "flex flex-col justify-between rounded-lg border px-2.5 py-2",
-                isWeb ? "min-h-[56px]" : "min-h-[52px]",
-                billing?.urgent && "border-amber-500/45",
-              )}
-              style={{
-                backgroundColor: "var(--qp-surface-2)",
-                borderColor: billing?.urgent ? undefined : "var(--qp-border)",
-              }}
-            >
-              <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--qp-text-muted)]">
-                <span className="inline-flex items-center gap-1">
-                  <CreditCard className="h-3 w-3 text-amber-400" />
-                  <span>订阅账单</span>
-                </span>
-                {account.billingDay ? (
-                  <span className="tabular-nums">{account.billingDay}号</span>
-                ) : null}
-              </div>
-              <div
-                className={cn(
-                  "mt-1 truncate text-[12px] font-semibold tabular-nums",
-                  billing?.urgent
-                    ? isDark
-                      ? "text-amber-300"
-                      : "text-amber-700"
-                    : "text-[var(--qp-text)]",
-                )}
-              >
-                {billing?.text ??
-                  formatCurrency(account.monthlyCost, account.currency) ??
-                  shortTierLabel(account.planTier)}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
+      {filter !== "benefits" && (
         <div className="flex items-center gap-2.5">
           {/* Left 48x48 DualRingGauge */}
+          <div className={isWeb ? "hidden min-[420px]:block" : undefined}>
           <DualRingGauge
+            showWeekly={visibleBars.some(isWeeklyPool)}
+            showShort={visibleBars.some(isShortWindowPool)}
             metrics={ringMetrics}
             accountName={account.name}
             isDark={isDark}
           />
 
+          </div>
           {/* Center: Identity + Filtered Telemetry Bars */}
           <div className="min-w-0 flex-1 space-y-1">
             {renderIdentityLine()}
@@ -489,8 +379,8 @@ export function HudAccountRow({
             {visibleBars.length > 0 ? (
               <div className="space-y-0.5">
                 {visibleBars.map((pool) => (
+                  <div key={pool.id} className="flex items-center gap-1">
                   <TelemetryBar
-                    key={pool.id}
                     pool={pool}
                     now={now}
                     mode={adapter.mode}
@@ -504,6 +394,16 @@ export function HudAccountRow({
                     }
                     onSelect={(clicked) => onSelectPool(account.id, clicked)}
                   />
+                  {adapter.onUpdatePool && pool.mode === "status" && (
+                    <button type="button" disabled={updating}
+                      title={pool.status === "limited" ? "标记为满额" : "标记为已用尽"}
+                      aria-label={pool.name + (pool.status === "limited" ? " 恢复满额" : " 标记用尽")}
+                      onClick={() => runSafe(() => quickUpdate(pool, { status: pool.status === "limited" ? "full" : "limited" }))}
+                      className={cn("shrink-0 cursor-pointer rounded bg-[var(--qp-surface-2)] px-1 text-[11px] text-[var(--qp-text-secondary)] hover:text-[var(--qp-accent)]", isWeb ? "min-h-10" : "h-[22px]")}>
+                      {pool.status === "limited" ? "恢复" : "用尽"}
+                    </button>
+                  )}
+                  </div>
                 ))}
               </div>
             ) : (
@@ -511,13 +411,17 @@ export function HudAccountRow({
                 {filter === "gemini"
                   ? "暂无 Gemini 同步数据"
                   : filter === "agy"
-                    ? "暂无 Antigravity 同步数据"
+                    ? "切换 Antigravity CLI 账号后刷新即可获取"
                     : "暂无核心额度数据"}
+                {adapter.onOpenSource && filter !== "agy" && <button type="button"
+                  className="ml-1 cursor-pointer text-[var(--qp-accent)]" onClick={onManage}>
+                  {bridgeStatus?.chromeConnected ? "查看来源" : "连接 Chrome"}
+                </button>}
               </div>
             )}
           </div>
 
-          {/* Right 96px stacked Benefits & Billing column */}
+          {filter !== "all" && (
           <div
             className={cn(
               "w-[92px] shrink-0 flex-col items-end justify-center gap-1 border-l pl-2 text-right tabular-nums",
@@ -571,12 +475,70 @@ export function HudAccountRow({
             >
               {billing?.text ?? "—"}
             </span>
+          </div>)}
+        </div>
+      )}
+
+      {(filter === "all" || filter === "benefits") && (
+        <div className={filter==="all"?"mt-1.5 space-y-1.5":"space-y-2"}>
+          {filter === "benefits" ? renderIdentityLine() : (
+            <div className="flex items-center justify-between border-t border-[var(--qp-border)] pt-1 text-[11px] text-[var(--qp-text-secondary)]">
+              <span>Antigravity · {agNote}</span>
+              <span>{account.chromeProfile==="Chrome 扩展"?"Chrome 扩展":bridgeStatus?.localProfileIds?.includes(account.id)?"独立登录":""}</span>
+            </div>
+          )}
+
+          <button type="button" onClick={onManage}
+            className={cn("flex w-full flex-wrap items-center gap-2 rounded-lg border border-[var(--qp-border)] bg-[var(--qp-surface-2)] px-2 py-1.5 text-left text-xs cursor-pointer hover:border-[var(--qp-accent)]", isWeb && "min-h-10")}>
+            <CreditCard size={14} className="text-amber-500" />
+            <span>{account.expiryDate ? "到期 " + account.expiryDate : account.renewalDate ? "续费 " + account.renewalDate : account.billingDay ? "每月 " + account.billingDay + " 日" : "未获取续费日"}</span>
+            <strong className={cn(billing?.urgent && (isDark ? "text-amber-300" : "text-amber-700"))}>{billing?.text}</strong>
+            {account.billingProvider && !billing?.text.includes(account.billingProvider) && <span>{account.billingProvider}</span>}
+            <span className="ml-auto text-[var(--qp-accent)]">详情</span>
+          </button>
+          {(["developer","ai_studio"] as const).map(source => {
+            const notice=bridgeStatus?.chromeNotices?.[account.id + ":" + source];
+            if (!notice) return null;
+            return <button key={source} type="button" onClick={() => runSafe(() => adapter.onOpenSource?.(source === "developer" ? "developer" : "studio", account.id))}
+              className="block w-full cursor-pointer rounded-md bg-[var(--qp-accent-soft)] p-2 text-left text-xs">
+              {notice === "claimed" ? "开发者赠金已应用到结算账号" : notice === "claim_required" ? "开发者赠金可领取" : "API 页面提示需预付激活"} · 查看官方页面
+            </button>;
+          })}
+          {benefits.length===0 && <p className="text-[11px] text-[var(--qp-text-muted)]">尚未从官方页面读到可用余额</p>}
+          <div className={cn("grid gap-1", isWeb ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-3")}>
+            {benefits.map(pool => (
+              <div key={pool.id} className={cn("min-w-0 rounded-lg border bg-[var(--qp-surface-2)] px-2 py-1.5",
+                selectedPoolId === pool.id ? "border-[var(--qp-accent)]" : "border-[var(--qp-border)]")}>
+                <button type="button" onClick={() => onSelectPool(account.id, pool)}
+                  title={pool.name + " · 点击校准"} className="block min-h-10 w-full cursor-pointer text-left">
+                  <span className="block truncate text-[11px] text-[var(--qp-text-secondary)]">{pool.name}</span>
+                  <strong className="block text-[13px] tabular-nums">
+                    {!hasNumericRemaining(pool) ? "—" : pool.unit === "USD" || pool.unit === "CNY"
+                      ? [formatCurrency(pool.remainingValue, pool.unit), pool.totalValue ? formatCurrency(pool.totalValue, pool.unit) : null].filter(Boolean).join(" / ")
+                      : `${formatNumberCompact(pool.remainingValue)}${pool.totalValue ? " / " + formatNumberCompact(pool.totalValue) : ""} ${pool.unit === "Credits" ? "积分" : pool.unit ?? ""}`}
+                  </strong>
+                  <span className="block text-[11px] text-[var(--qp-text-muted)]">
+                    {pool.nextResetAt ? pool.resetType === "manual"
+                      ? "到期 " + new Date(pool.nextResetAt).toLocaleDateString("zh-CN")
+                      : "刷新 " + formatCompactCountdown(pool.nextResetAt, now)
+                      : pool.lastUpdatedBy === "api" ? "更新于 " + formatSyncAgo(pool.updatedAt, now) : "未提供刷新时间"}
+                  </span>
+                </button>
+                {filter === "benefits" && pool.mode === "numeric" && !pool.poolKey.startsWith("colab_expiry_") && adapter.onUpdatePool && (
+                  <button type="button" aria-label={`${pool.name} 扣减 ${pool.quickStep ?? 1}`} disabled={!pool.remainingValue || updating} onClick={() => runSafe(() => quickUpdate(pool, { delta: -(pool.quickStep ?? 1) }))}
+                    className={cn("mt-1 w-full cursor-pointer rounded bg-[var(--qp-surface)] text-[11px] text-[var(--qp-accent)] disabled:opacity-40", isWeb ? "min-h-10" : "h-6")}>
+                    扣减 {pool.quickStep ?? 1}
+                  </button>
+                )}
+              </div>
+            ))}
+            {filter === "benefits" && adapter.onAddPool && <button type="button" className="min-h-12 cursor-pointer rounded-lg border border-dashed border-[var(--qp-border-strong)] text-xs text-[var(--qp-accent)]" onClick={onManage}>{adapter.onOpenSource ? "查看官方权益" : "管理权益"}</button>}
           </div>
         </div>
       )}
 
       {/* Mobile compact summary strip for Benefits on narrow < sm web viewports */}
-      {isWeb && filter !== "benefits" && (creditsText || cloudText || billing) ? (
+      {isWeb && filter !== "benefits" && filter !== "all" && (creditsText || cloudText || billing) ? (
         <div
           className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t pt-1.5 text-[11px] tabular-nums sm:hidden"
           style={{ borderColor: "var(--qp-border)" }}

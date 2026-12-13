@@ -189,12 +189,12 @@ export type PoolResetEvaluationInput = Pick<
   | "dailyResetTime"
   | "resetDayOfMonth"
   | "nextResetAt"
->;
+> & { poolKey?: string };
 
 export interface PoolResetPatch {
   status?: QuotaStatus;
-  percentage: number;
-  remainingValue?: number;
+  percentage: number | null;
+  remainingValue?: number | null;
   nextResetAt: Date | null;
   alertDismissedCycle?: null;
   lastUpdatedBy: "auto_reset";
@@ -228,9 +228,10 @@ export function evaluatePoolReset(
     };
   }
 
+  const grant = pool.poolKey?.startsWith("cloud_grant_") || pool.poolKey?.startsWith("colab_expiry_");
   return {
-    remainingValue: pool.totalValue ?? pool.remainingValue ?? 0,
-    percentage: 100,
+    remainingValue: grant ? null : pool.totalValue,
+    percentage: !grant && pool.totalValue ? 100 : null,
     nextResetAt,
     alertDismissedCycle: null,
     lastUpdatedBy: "auto_reset",
@@ -250,6 +251,7 @@ export async function applyDueResets(
     },
     select: {
       id: true,
+      poolKey: true,
       mode: true,
       status: true,
       remainingValue: true,

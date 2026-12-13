@@ -2,6 +2,7 @@ import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountRenamePatch,
+  ManualPoolInput,
   DesktopBridgeStatus,
   DesktopConfigPatch,
   HudThemeMode,
@@ -33,7 +34,7 @@ export interface HudBridgeSnapshot {
 }
 
 export interface DesktopNotifyPayload {
-  kind: "info" | "error";
+  kind: "info" | "error" | "open-add";
   text: string;
 }
 
@@ -171,6 +172,26 @@ export async function importBackupJson(
   rawJson: string,
 ): Promise<HudBridgeSnapshot> {
   return invokeTauri<HudBridgeSnapshot>("import_backup_json", { rawJson });
+}
+
+export function openChromeSource(source: string, accountId?: string) {
+  return invokeTauri<void>("open_chrome_source", { source, accountId: accountId ?? null });
+}
+
+export function listChromeEmails() {
+  return invokeTauri<string[]>("chrome_account_suggestions");
+}
+
+export function importGooglePage(batch: unknown) {
+  return invokeTauri<HudBridgeSnapshot>("import_google_page", { batch });
+}
+
+export function addLocalAccounts(emails: string[]) {
+  return invokeTauri<HudBridgeSnapshot>("add_local_accounts", { emails });
+}
+
+export function addManualPool(accountId: string, pool: ManualPoolInput) {
+  return invokeTauri<HudBridgeSnapshot>("add_manual_pool", { accountId, pool });
 }
 
 export async function connectGoogleAccount(): Promise<HudBridgeSnapshot> {

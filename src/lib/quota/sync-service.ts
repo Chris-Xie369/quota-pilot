@@ -270,7 +270,7 @@ async function upsertSyncPool(
     }
   } else {
     const rem = poolInput.remainingValue ?? poolInput.totalValue ?? 0;
-    const tot = poolInput.totalValue ?? rem;
+    const tot = poolInput.totalValue ?? 0;
     if (tot > 0 && percentage === undefined) {
       percentage = clampPercentage((rem / tot) * 100);
     }
@@ -301,10 +301,10 @@ async function upsertSyncPool(
       status: inferredMode === "status" ? (status ?? "full") : null,
       percentage: percentage ?? null,
       remainingValue:
-        inferredMode === "numeric" ? (poolInput.remainingValue ?? 0) : null,
+        inferredMode === "numeric" ? (poolInput.remainingValue ?? null) : null,
       totalValue:
         inferredMode === "numeric"
-          ? (poolInput.totalValue ?? poolInput.remainingValue ?? 0)
+          ? (poolInput.totalValue ?? null)
           : null,
       unit: poolInput.unit ?? null,
       quickStep: poolInput.quickStep ?? null,
@@ -328,7 +328,7 @@ async function upsertSyncPool(
               timeZone,
             ),
       alertDaysBeforeReset:
-        poolInput.alertDaysBeforeReset ?? (resetType === "monthly_day" ? 5 : 0),
+        poolInput.alertDaysBeforeReset ?? (resetType === "monthly_day" || /^(cloud_grant_|colab_expiry_)/.test(poolInput.poolKey) ? 5 : 0),
       alertDismissedCycle: poolInput.alertDismissedCycle ?? null,
       sortOrder: poolInput.sortOrder ?? fallbackSortOrder,
       lastUpdatedBy: poolInput.lastUpdatedBy ?? defaultLastUpdatedBy,
@@ -386,6 +386,13 @@ export async function applyBatchSyncToDatabase(
           ) ?? null;
       }
 
+      const agyOnly = input.source === "agy_cli";
+      if (existing && options?.accountIdHint && normalizedKey.includes("@")) {
+        const identity = existing.accountKey?.includes("@") ? existing.accountKey : existing.emailHint;
+        if (identity?.includes("@") && identity.trim().toLowerCase() !== normalizedKey) {
+          throw new Error("上报邮箱与目标账号不符，已停止写入");
+        }
+      }
       let created = false;
 
       if (!existing) {
@@ -397,7 +404,7 @@ export async function applyBatchSyncToDatabase(
         const nextSortOrder = (maxAccount?.sortOrder ?? -1) + 1;
         const colorTag =
           DEFAULT_COLOR_CYCLE[nextSortOrder % DEFAULT_COLOR_CYCLE.length]!;
-        const planTier: PlanTier = input.account?.planTier ?? "AI Pro";
+        const planTier: PlanTier = input.account?.planTier ?? "Custom";
         const defaultName =
           input.account?.defaultName ??
           (normalizedKey.includes("@")
@@ -430,12 +437,14 @@ export async function applyBatchSyncToDatabase(
             colorTag,
             planTier,
             ecosystemTagsJson: "[]",
+            renewalDate: input.account?.renewalDate,
+            expiryDate: input.account?.expiryDate,
             billingDay: input.account?.billingDay ?? null,
             monthlyCost: input.account?.monthlyCost ?? null,
             currency: input.account?.currency ?? "USD",
             billingProvider: input.account?.billingProvider ?? null,
-            lastSyncedAt: input.syncStatus === "synced" ? now : null,
-            syncStatus: input.syncStatus,
+            lastSyncedAt: !agyOnly && input.syncStatus === "synced" ? now : null,
+            syncStatus: agyOnly ? "manual" : input.syncStatus,
             lastSyncError: input.syncError ?? null,
             sortOrder: nextSortOrder,
             pools: {
@@ -469,13 +478,17 @@ export async function applyBatchSyncToDatabase(
             ...(input.account?.currency !== undefined
               ? { currency: input.account.currency }
               : {}),
+            ...(input.account?.renewalDate || input.account?.expiryDate
+              ? { renewalDate: input.account.renewalDate ?? null, expiryDate: input.account.expiryDate ?? null }
+              : {}),
             ...(input.account?.billingDay !== undefined
               ? { billingDay: input.account.billingDay }
               : {}),
-            ...(input.syncStatus === "synced" ? { lastSyncedAt: now } : {}),
-            syncStatus: input.syncStatus,
-            lastSyncError:
-              input.syncError !== undefined ? input.syncError : null,
+            ...(!agyOnly ? {
+              ...(input.syncStatus === "synced" ? { lastSyncedAt: now } : {}),
+              syncStatus: input.syncStatus,
+              lastSyncError: input.syncError ?? null,
+            } : {}),
           },
         });
       }
@@ -639,6 +652,8 @@ export async function applySnapshotSyncToDatabase(
               ...(accInput.currency !== undefined
                 ? { currency: accInput.currency }
                 : {}),
+              renewalDate: accInput.renewalDate,
+              expiryDate: accInput.expiryDate,
               ...(accInput.billingDay !== undefined
                 ? { billingDay: accInput.billingDay }
                 : {}),
@@ -678,6 +693,8 @@ export async function applySnapshotSyncToDatabase(
               planTier: accInput.planTier,
               ecosystemTagsJson: JSON.stringify(accInput.ecosystemTags ?? []),
               billingProvider: accInput.billingProvider ?? null,
+              renewalDate: accInput.renewalDate,
+              expiryDate: accInput.expiryDate,
               billingDay: accInput.billingDay ?? null,
               monthlyCost: accInput.monthlyCost ?? null,
               currency: accInput.currency ?? "USD",

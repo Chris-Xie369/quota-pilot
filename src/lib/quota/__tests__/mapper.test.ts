@@ -30,6 +30,8 @@ describe("mapAccountToDto", () => {
       planTier: "AI Ultra",
       ecosystemTagsJson: '["☁️ 主力云盘"]',
       billingDay: 15,
+      renewalDate: null,
+      expiryDate: null,
       monthlyCost: 249.99,
       currency: "USD",
       billingProvider: "Apple App Store",

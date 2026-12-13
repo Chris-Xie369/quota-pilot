@@ -95,3 +95,14 @@ describe("official agy CLI parsers", () => {
     expect(parseAgyCreditsOutput("not-json")).toBeNull();
   });
 });
+it("skips missing Antigravity usage fractions and preserves explicit zero", () => {
+  const { pools } = parseAgyUsageOutput(JSON.stringify({ command: { data: { groups: [{
+    buckets: [{ id: "gemini-5h" }, { id: "gemini-weekly", remaining_fraction: 0 }],
+  }] } } }));
+  expect(pools.map(p => p.percentage)).toEqual([0]);
+});
+
+it("uses only reported Antigravity identity and rejects conflicting emails", () => {
+  expect(parseAgyUsageOutput('{"command":{"data":{"email":"B@X.org"}}}')).toMatchObject({ email: "b@x.org" });
+  expect(() => parseAgyUsageOutput('{"email":"a@x.org","command":{"data":{"email":"b@x.org"}}}')).toThrow();
+});

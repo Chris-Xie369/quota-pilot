@@ -72,6 +72,15 @@ function makeAccount(overrides: Partial<AccountDto>): AccountDto {
 }
 
 describe("filterAccountPoolsForHudTab", () => {
+  it("shows verified accounts only, never treating a saved email or binding as login", async () => {
+    const { hasVerifiedSource } = await import("../types");
+    const manual = makeAccount({syncStatus:"manual",pools:[makePool({lastUpdatedBy:"manual"})]});
+    expect(hasVerifiedSource(manual,{agyBoundAccountId:manual.id})).toBe(false);
+    expect(hasVerifiedSource(makeAccount({syncStatus:"needs_login"}),{})).toBe(false);
+    expect(hasVerifiedSource(makeAccount({syncStatus:"synced"}),{verifiedGoogleIds:[]})).toBe(false);
+    expect(hasVerifiedSource(makeAccount({syncStatus:"synced"}),{verifiedGoogleIds:[manual.id]})).toBe(true);
+    expect(hasVerifiedSource(manual,{agyVerifiedId:manual.id})).toBe(true);
+  });
   it("keeps enabled core/real non-benefit pools in priority order for 'all', 'gemini', and 'agy'", () => {
     const pools: QuotaPoolDto[] = [
       makePool({
@@ -207,6 +216,18 @@ describe("filterAccountPoolsForHudTab", () => {
 });
 
 describe("formatBillingSummary", () => {
+  it("keeps new account emails unique and excludes both saved keys and email hints", async () => {
+    const { newAccountEmails } = await import("../types");
+    expect(newAccountEmails("a@x.org， B@x.org\nb@x.org; C@x.org", [
+      makeAccount({ accountKey: "A@x.org", emailHint: "c@x.org" }),
+    ])).toEqual(["b@x.org"]);
+    expect(() => newAccountEmails("bad address", [])).toThrow();
+  });
+  it("shows the date before the provider, without rolling a fixed expiry into another month", () => {
+    const a = makeAccount({ billingProvider: "Jio", billingDay: 13 });
+    expect(formatBillingSummary(a, new Date("2026-12-10T12:00:00"))?.text).toContain("3d 续费");
+    expect(formatBillingSummary({ ...a, expiryDate: "2026-12-09" }, new Date("2026-12-10T12:00:00"))?.text).toContain("已到期");
+  });
   const now = new Date("2026-12-10T12:00:00");
 
   it("formats carrier/store billing provider when monthlyCost is null", () => {
@@ -427,6 +448,19 @@ describe("pickPilotCallouts", () => {
 });
 
 describe("isAccountAgyLive & isHudPoolLive", () => {
+  it("keeps the Gemini selection independent when Antigravity reports another email or lacks identity", async () => {
+    const { resolveClientAccounts } = await import("../types");
+    const accounts = [
+      makeAccount({ id: "a", accountKey: "a@x.org", emailHint: "a@x.org" }),
+      makeAccount({ id: "b", accountKey: "b@x.org", emailHint: "b@x.org" }),
+    ];
+    expect(resolveClientAccounts(accounts, "a", { agyActiveEmail: "B@x.org", agyBoundAccountId: "a" }))
+      .toMatchObject({ gemini: "a", agy: "b", agySource: "上报" });
+    expect(resolveClientAccounts(accounts, "a", { hasPendingAgySnapshot: true, agyActiveEmail: "a@x.org" }))
+      .toMatchObject({ gemini: "a", agy: "", agySource: "待确认" });
+    expect(resolveClientAccounts(accounts, "missing", { agyBoundAccountId: "b", agyBindingConfirmed: true }))
+      .toMatchObject({ gemini: "", agy: "b", agySource: "指定" });
+  });
   it("matches agyActiveEmail against accountKey or emailHint case-insensitively and marks other accounts non-live", () => {
     const activeByHint = makeAccount({
       id: "acc-1",

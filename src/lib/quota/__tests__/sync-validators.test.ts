@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  updateAccountSchema,
   backupPayloadSchema,
   syncQuotaBatchSchema,
   syncQuotaSchema,
@@ -194,4 +195,8 @@ describe("V2 sync and backup Zod validators", () => {
     });
     expect(v2.success).toBe(true);
   });
+});
+
+it("does not clear email and Chrome profile when changing only an alias", () => {
+  expect(updateAccountSchema.parse({ name: "My alias" })).toEqual({ name: "My alias" });
 });

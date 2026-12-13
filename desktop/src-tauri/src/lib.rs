@@ -1,4 +1,7 @@
+mod accounts;
+pub mod chrome_bridge;
 pub mod agy_bridge;
+mod agy_poll;
 pub mod cdp_collector;
 pub mod cloud_sync;
 pub mod models;
@@ -50,7 +53,7 @@ pub(crate) fn build_snapshot(
         .read_state_with_resets(now)
         .map_err(|e| format!("读取本地状态失败: {}", e))?;
 
-    let cfg = store.config.clone();
+    let mut cfg = store.config.clone();
     let state = &store.state;
     let has_pending_agy = state.pending_agy_snapshot.is_some();
     let pending_agy_summary = state
@@ -77,8 +80,24 @@ pub(crate) fn build_snapshot(
         "idle".to_string()
     };
 
+    cfg.cloud_sync_api_key.clear();
     let bridge_status = DesktopBridgeStatus {
+        verified_google_ids: state.accounts.iter().filter(|a|{
+            let Some(email)=a.account_key.as_deref().filter(|s|s.contains('@')).or(a.email_hint.as_deref()) else {return false};
+            let prefix=format!("{}:",email.trim().to_ascii_lowercase());
+            a.sync_status!="needs_login" && (state.browser_updates.keys().any(|k|k.starts_with(&prefix))
+                || (store.has_account_profile(&a.id) && a.last_synced_at.is_some()))
+        }).map(|a|a.id.clone()).collect(),
+        agy_verified_id: state.agy_verified_id.clone().filter(|_|store.agy_poll_error.is_none()),
+        agy_polling: store.agy_polling,
+        agy_poll_error: store.agy_poll_error.clone(),
+        chrome_notices: state.chrome_notices.clone(),
+        chrome_connected: chrome_bridge::connected(&store.data_dir),
+        last_gemini_web_id: state.last_gemini_web_id.clone(),
         collector_busy: collector.collector_busy,
+        collector_error: collector.last_error.clone(),
+        local_profile_ids: state.accounts.iter().filter(|a| store.has_account_profile(&a.id))
+            .map(|a| a.id.clone()).collect(),
         collector_available: collector.collector_available,
         refreshing_account_id: collector.refreshing_account_id.clone(),
         refresh_progress_label: collector.refresh_progress_label.clone(),
@@ -92,6 +111,7 @@ pub(crate) fn build_snapshot(
         tray_show_remaining: cfg.tray_show_remaining,
         agy_hooks_installed: hook_inspect.installed,
         agy_active_email,
+        agy_binding_confirmed: cfg.agy_binding_confirmed,
         agy_bound_account_id: cfg.agy_bound_account_id.clone(),
         has_pending_agy_snapshot: has_pending_agy,
         pending_agy_summary,
@@ -119,6 +139,18 @@ pub(crate) fn broadcast_snapshot<R: tauri::Runtime>(
 ) {
     tray::update_tray_from_snapshot(app, snapshot);
     let _ = app.emit("qp://state-updated", snapshot);
+}
+
+#[test]
+fn hud_reports_configuration_without_returning_cloud_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+    store.config.cloud_sync_api_key = "dummy-sentinel".into();
+    store.config.cloud_sync_api_key_set = true;
+    let snap = build_snapshot(&mut store, &CollectorRuntime::new().snapshot_state(), false, false).unwrap();
+    assert!(snap.bridge_status.cloud_sync_api_key_set);
+    assert!(!serde_json::to_string(&snap).unwrap().contains("dummy-sentinel"));
+    assert_eq!(store.config.cloud_sync_api_key, "dummy-sentinel");
 }
 
 pub(crate) fn schedule_cloud_sync(state: &AppState) {
@@ -171,6 +203,10 @@ fn update_desktop_config(
         prev_autostart = store.config.autostart_enabled;
         prev_cloud_url = store.config.cloud_sync_url.clone();
         prev_cloud_key = store.config.cloud_sync_api_key.clone();
+        if patch.cloud_sync_url.as_ref().is_some_and(|url| url.trim() != prev_cloud_url)
+            && !prev_cloud_key.is_empty() && patch.cloud_sync_api_key.is_none() {
+            return Err("更换云端地址时请重新填写密钥".into());
+        }
         let bound_patch_supplied = patch.agy_bound_account_id.is_some();
 
         let updated = store
@@ -184,16 +220,9 @@ fn update_desktop_config(
             state_dirty = true;
         }
         if bound_patch_supplied {
-            let next_active_email = updated.agy_bound_account_id.as_deref().and_then(|id| {
-                store
-                    .state
-                    .accounts
-                    .iter()
-                    .find(|a| a.id == id)
-                    .and_then(agy_bridge::account_identity_email)
-            });
-            if store.state.active_agy_email != next_active_email {
-                store.state.active_agy_email = next_active_email;
+            // A manually selected fallback is not a verified email report.
+            if store.state.active_agy_email.is_some() {
+                store.state.active_agy_email = None;
                 state_dirty = true;
             }
         }
@@ -297,26 +326,18 @@ fn delete_account(
     let pinned = state.pinned.load(Ordering::Relaxed);
     let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
-    let (became_empty, cloud_configured, snapshot) = {
+    let snapshot = {
         let mut store = state
             .store
             .lock()
             .map_err(|_| "状态锁已损坏".to_string())?;
-        let had_accounts = !store.state.accounts.is_empty();
         store
             .delete_account(&account_id)
             .map_err(|e| format!("删除账号失败: {}", e))?;
-        let became_empty = had_accounts && store.state.accounts.is_empty();
-        let cloud_configured = cloud_sync::is_configured(&store.config);
-        let snap = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
-        (became_empty, cloud_configured, snap)
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
     };
     broadcast_snapshot(&app, &snapshot);
-    if became_empty && cloud_configured {
-        cloud_sync::spawn_immediate_push(app, true);
-    } else {
-        schedule_cloud_sync(&state);
-    }
+    schedule_cloud_sync(&state);
     Ok(snapshot)
 }
 
@@ -511,6 +532,7 @@ pub fn run() {
             });
 
             tray::setup_tray(app.handle())?;
+            chrome_bridge::listen(app.handle().clone(),data_dir.clone());
             tray::update_tray_status(app.handle(), &initial_state, &initial_config);
             agy_bridge::spawn_inbox_watcher(app.handle().clone(), inbox_tracker);
             cdp_collector::spawn_background_scheduler(app.handle().clone());
@@ -556,6 +578,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_hud_snapshot,
+            accounts::chrome_account_suggestions,
+            accounts::open_chrome_source,
+            accounts::add_local_accounts,
+            accounts::import_google_page,
+            accounts::add_manual_pool,
             update_desktop_config,
             update_pool_manual,
             rename_account,

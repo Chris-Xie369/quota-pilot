@@ -1,6 +1,7 @@
 import { isRealPoolSource, type AccountRingMetrics } from "@/lib/quota/hud-metrics";
 import { comparePoolDisplayOrder } from "@/lib/quota/pace";
-import { formatCurrency, getDaysUntilBilling } from "@/lib/utils";
+import { formatCurrency } from "@/lib/utils";
+import { subscriptionDue } from "@/lib/quota/alerts";
 import type {
   AccountDto,
   AlertItem,
@@ -14,7 +15,16 @@ export type HudFilterMode = "all" | "gemini" | "agy" | "benefits";
 export type HudThemeMode = "dark" | "light" | "system";
 
 export interface DesktopBridgeStatus {
+  chromeNotices?: Record<string, string>;
+  verifiedGoogleIds?: string[];
+  agyVerifiedId?: string | null;
+  agyPolling?: boolean;
+  agyPollError?: string | null;
+  chromeConnected?: boolean;
+  lastGeminiWebId?: string | null;
   collectorBusy?: boolean;
+  collectorError?: string | null;
+  localProfileIds?: string[];
   collectorAvailable?: boolean;
   refreshingAccountId?: string | null;
   refreshProgressLabel?: string | null;
@@ -28,6 +38,7 @@ export interface DesktopBridgeStatus {
   trayShowRemaining?: boolean;
   agyHooksInstalled?: boolean;
   agyActiveEmail?: string | null;
+  agyBindingConfirmed?: boolean;
   agyBoundAccountId?: string | null;
   hasPendingAgySnapshot?: boolean;
   pendingAgySummary?: string | null;
@@ -49,7 +60,15 @@ export interface PoolCalibrationPatch {
   adjustMinutes?: number;
 }
 
+export type ManualPoolInput = Pick<QuotaPoolDto, "poolKey" | "category" | "name" | "mode" | "resetType" | "layer"> &
+  Partial<Pick<QuotaPoolDto, "percentage" | "status" | "cooldownHours" | "windowHours" | "remainingValue" | "totalValue" | "quickStep" | "unit" | "nextResetAt">>;
+
 export interface AccountRenamePatch {
+  billingDay?: number | null;
+  renewalDate?: string | null;
+  expiryDate?: string | null;
+  monthlyCost?: number | null;
+  currency?: string;
   name?: string;
   colorTag?: string;
   emailHint?: string | null;
@@ -80,6 +99,12 @@ export interface HudHostAdapter {
   mode: "desktop" | "web";
   onRefreshAll?: () => Promise<void> | void;
   onRefreshAccount?: (account: AccountDto) => Promise<void> | void;
+  onOpenSource?: (source: string, accountId?: string) => Promise<void>;
+  onListChromeEmails?: () => Promise<string[]>;
+  onImportPage?: (batch: unknown) => Promise<void>;
+  onAddEmails?: (emails: string[]) => Promise<void>;
+  onAddPool?: (account: AccountDto, pool: ManualPoolInput) => Promise<void>;
+  onCancelCollector?: () => Promise<void>;
   onConnectGoogle?: () => Promise<void> | void;
   onReloginAccount?: (account: AccountDto) => Promise<void> | void;
   onCopyEmail?: (email: string, account: AccountDto) => Promise<void> | void;
@@ -192,7 +217,7 @@ const BENEFIT_POOL_KEYS = new Set([
 ]);
 
 function isBenefitPool(pool: QuotaPoolDto): boolean {
-  return BENEFIT_CATEGORIES.has(pool.category) || BENEFIT_POOL_KEYS.has(pool.poolKey);
+  return pool.poolKey === "nano_banana" || BENEFIT_CATEGORIES.has(pool.category) || BENEFIT_POOL_KEYS.has(pool.poolKey);
 }
 
 /**
@@ -206,7 +231,9 @@ export function filterAccountPoolsForHudTab(
   const enabled = pools.filter((pool) => pool.enabled);
 
   if (filter === "benefits") {
+    const hasGrants = enabled.some(p => p.poolKey.startsWith("cloud_grant_") && p.remainingValue != null);
     return enabled
+      .filter(p => !(hasGrants && p.poolKey === "cloud_credit") && !((p.poolKey.startsWith("cloud_grant_") || p.poolKey.startsWith("colab_expiry_")) && p.remainingValue == null))
       .filter((pool) => isBenefitPool(pool))
       .slice()
       .sort(comparePoolDisplayOrder);
@@ -233,16 +260,22 @@ export function filterAccountPoolsForHudTab(
 export function formatBillingSummary(
   account: Pick<
     AccountDto,
-    "billingProvider" | "billingDay" | "monthlyCost" | "currency"
+    "billingProvider" | "billingDay" | "monthlyCost" | "currency" | "renewalDate" | "expiryDate"
   >,
   now: Date = new Date(),
 ): BillingSummaryResult | null {
   const provider = account.billingProvider?.trim() || null;
   const costText = formatCurrency(account.monthlyCost, account.currency);
-  const days = getDaysUntilBilling(account.billingDay, now);
+  const days = subscriptionDue(account, now)?.days ?? null;
+  if (days !== null && days < 0) {
+    return { text: account.expiryDate ? "已到期" : "续费待核实", urgent: true };
+  }
   const urgent = days !== null && days <= 7;
 
-  if (provider && costText === null) {
+  if (account.expiryDate && days !== null) {
+    return { text: days === 0 ? "今日到期" : `${days}d 到期`, urgent };
+  }
+  if (days === null && provider && costText === null) {
     return {
       text: provider === "运营商代付" ? "运营商代付" : `代付 · ${provider}`,
       urgent,
@@ -347,26 +380,53 @@ function normalizeIdentityEmail(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase();
 }
 
+export function hasVerifiedSource(account: AccountDto, bridge?: DesktopBridgeStatus): boolean {
+  if (bridge?.agyVerifiedId === account.id) return true;
+  if (account.syncStatus === "needs_login") return false;
+  if (bridge?.verifiedGoogleIds) return bridge.verifiedGoogleIds.includes(account.id);
+  return account.syncStatus === "synced" && !!account.lastSyncedAt &&
+    !!(account.accountKey?.includes("@") || account.emailHint?.includes("@"));
+}
+
+export function resolveClientAccounts(
+  accounts: AccountDto[], markedGemini: string, bridge: DesktopBridgeStatus,
+) {
+  const gemini = accounts.find(a => a.id === (markedGemini || bridge.lastGeminiWebId))?.id ?? "";
+  if (bridge.hasPendingAgySnapshot) return { gemini, agy: "", agySource: "待确认" };
+  const email = normalizeIdentityEmail(bridge.agyActiveEmail);
+  const reported = email && accounts.find(a =>
+    normalizeIdentityEmail(a.accountKey?.includes("@") ? a.accountKey : a.emailHint) === email);
+  if (reported) return { gemini, agy: reported.id, agySource: "上报" };
+  const bound = bridge.agyBindingConfirmed && accounts.find(a => a.id === bridge.agyBoundAccountId);
+  return { gemini, agy: bound ? bound.id : "", agySource: bound ? "指定" : "未指定" };
+}
+
+export function newAccountEmails(raw: string, accounts: AccountDto[]): string[] {
+  const known = new Set(accounts.flatMap(a => [a.emailHint, a.accountKey]).map(normalizeIdentityEmail));
+  const entries = raw.trim().toLowerCase().split(/[\s,，;；]+/).filter(Boolean);
+  if (entries.some(e => e.length > 120 || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(e))) {
+    throw new Error("请检查邮箱格式，例如 name@gmail.com");
+  }
+  return [...new Set(entries)].filter(e => !known.has(e));
+}
+
 /**
  * Determine whether an account represents the currently active live Antigravity session.
- * Checks agyActiveEmail against both accountKey and emailHint case-insensitively,
- * falling back to agyBoundAccountId only when agyActiveEmail is absent and syncStatus is "synced".
+ * The Google web login status is independent of an explicitly chosen AG account.
  */
 export function isAccountAgyLive(
   account: Pick<AccountDto, "id" | "accountKey" | "emailHint" | "syncStatus">,
-  bridgeStatus?: Pick<DesktopBridgeStatus, "agyActiveEmail" | "agyBoundAccountId">,
+  bridgeStatus?: Pick<DesktopBridgeStatus, "agyActiveEmail" | "agyBoundAccountId" | "hasPendingAgySnapshot" | "agyBindingConfirmed">,
 ): boolean {
+  if (bridgeStatus?.hasPendingAgySnapshot) return false;
   const activeEmail = normalizeIdentityEmail(bridgeStatus?.agyActiveEmail);
   if (activeEmail) {
-    return (
-      normalizeIdentityEmail(account.accountKey) === activeEmail ||
-      normalizeIdentityEmail(account.emailHint) === activeEmail
-    );
+    return normalizeIdentityEmail(account.accountKey?.includes("@") ? account.accountKey : account.emailHint) === activeEmail;
   }
   return Boolean(
     bridgeStatus?.agyBoundAccountId &&
       account.id === bridgeStatus.agyBoundAccountId &&
-      account.syncStatus === "synced",
+      (bridgeStatus.agyBindingConfirmed ?? account.syncStatus === "synced"),
   );
 }
 
@@ -377,7 +437,7 @@ export function isAccountAgyLive(
 export function isHudPoolLive(
   pool: Pick<QuotaPoolDto, "category" | "lastUpdatedBy">,
   account: Pick<AccountDto, "id" | "accountKey" | "emailHint" | "syncStatus">,
-  bridgeStatus?: Pick<DesktopBridgeStatus, "agyActiveEmail" | "agyBoundAccountId">,
+  bridgeStatus?: Pick<DesktopBridgeStatus, "agyActiveEmail" | "agyBoundAccountId" | "hasPendingAgySnapshot" | "agyBindingConfirmed">,
 ): boolean {
   if (!isRealPoolSource(pool)) {
     return false;

@@ -75,6 +75,8 @@ struct SnapshotSyncAccount {
     monthly_cost: Option<f64>,
     currency: Option<String>,
     billing_day: Option<i32>,
+    renewal_date: Option<String>,
+    expiry_date: Option<String>,
     billing_alert_dismissed_cycle: Option<String>,
     last_synced_at: Option<String>,
     sync_status: String,
@@ -349,6 +351,8 @@ fn sanitize_account_for_snapshot(acc: &LocalAccount) -> SnapshotSyncAccount {
         monthly_cost: non_negative_finite_in_range(acc.monthly_cost, 100_000.0),
         currency,
         billing_day: acc.billing_day.filter(|d| (1..=31).contains(d)),
+        renewal_date: acc.renewal_date.clone(),
+        expiry_date: acc.expiry_date.clone(),
         billing_alert_dismissed_cycle: clean_optional_text(
             acc.billing_alert_dismissed_cycle.as_deref(),
             16,
@@ -370,13 +374,15 @@ pub fn build_snapshot_sync_payload(
     state: &LocalState,
     confirm_empty_prune: bool,
 ) -> serde_json::Value {
-    let prune_missing_accounts = !state.accounts.is_empty() || confirm_empty_prune;
+    // Only the explicit replace action may remove records on another device.
+    let prune = confirm_empty_prune && state.accounts.len() <= 100
+        && state.accounts.iter().all(|account| account.pools.len() <= 60);
     let payload = SnapshotSyncPayload {
         mode: "snapshot_sync",
         source: "quotapilot_desktop",
-        prune_missing_pools: true,
-        prune_missing_accounts,
-        confirm_empty_prune,
+        prune_missing_pools: prune,
+        prune_missing_accounts: prune,
+        confirm_empty_prune: prune,
         accounts: state
             .accounts
             .iter()
@@ -648,6 +654,12 @@ async fn push_snapshot_inner(
             }
         };
         let api_key = store.config.cloud_sync_api_key.trim().to_string();
+        if store.state.accounts.len() > 100 || store.state.accounts.iter().any(|a| a.pools.len() > 60) {
+            let msg = "账号或额度项超出同步上限，未发送不完整快照".to_string();
+            drop(store);
+            record_sync_error_and_broadcast(app, &state, &msg);
+            return Err(msg);
+        }
         let payload = build_snapshot_sync_payload(&store.state, confirm_empty_prune);
         (endpoint, api_key, payload)
     };
@@ -786,13 +798,6 @@ impl CloudSyncWorker {
     }
 }
 
-pub fn spawn_immediate_push(app: AppHandle, confirm_empty_prune: bool) {
-    let client = shared_http_client();
-    tauri::async_runtime::spawn(async move {
-        let _ = push_snapshot_inner(&app, client, confirm_empty_prune, false, true).await;
-    });
-}
-
 pub fn spawn_startup_cloud_bootstrap(app: AppHandle) {
     let client = shared_http_client();
     tauri::async_runtime::spawn(async move {
@@ -918,6 +923,8 @@ mod tests {
             plan_tier: "AI Pro".to_string(),
             ecosystem_tags: vec!["gemini".to_string()],
             billing_day: Some(15),
+            renewal_date: None,
+            expiry_date: None,
             monthly_cost: Some(19.99),
             currency: Some("USD".to_string()),
             billing_provider: Some("Google Play".to_string()),
@@ -939,7 +946,7 @@ mod tests {
         let safe_payload = build_snapshot_sync_payload(&state, false);
         assert_eq!(safe_payload["mode"], "snapshot_sync");
         assert_eq!(safe_payload["source"], "quotapilot_desktop");
-        assert_eq!(safe_payload["pruneMissingPools"], true);
+        assert_eq!(safe_payload["pruneMissingPools"], false);
         assert_eq!(safe_payload["pruneMissingAccounts"], false);
         assert_eq!(safe_payload["confirmEmptyPrune"], false);
         assert_eq!(safe_payload["accounts"].as_array().unwrap().len(), 0);
@@ -964,8 +971,11 @@ mod tests {
 
         let payload = build_snapshot_sync_payload(&state, false);
         assert_eq!(payload["mode"], "snapshot_sync");
-        assert_eq!(payload["pruneMissingPools"], true);
-        assert_eq!(payload["pruneMissingAccounts"], true);
+        assert_eq!(payload["pruneMissingPools"], false);
+        assert_eq!(payload["pruneMissingAccounts"], false);
+        let confirmed = build_snapshot_sync_payload(&state, true);
+        assert_eq!(confirmed["pruneMissingPools"], true);
+        assert_eq!(confirmed["pruneMissingAccounts"], true);
         assert_eq!(payload["confirmEmptyPrune"], false);
 
         let accounts = payload["accounts"].as_array().unwrap();

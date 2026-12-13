@@ -1,3 +1,4 @@
+import { subscriptionDue } from "@/lib/quota/alerts";
 import { resolvePoolPercentage } from "@/lib/quota/pace";
 import type {
   AccountDto,
@@ -40,6 +41,26 @@ function isExpiringSoonCandidate(
   return resolvePoolPercentage(pool) >= 50;
 }
 
+// Both windows must permit use. When both are exhausted, the later reset wins.
+function scenePools(account: AccountDto): QuotaPoolDto[] {
+  const groups = new Map<string, QuotaPoolDto[]>();
+  for (const pool of account.pools) {
+    if (!pool.enabled || (pool.category !== "antigravity" && pool.category !== "gemini")) continue;
+    const key = pool.poolKey === "gemini_weekly" ? "gemini_web" : pool.poolKey.replace(/_weekly$/, "");
+    const group = groups.get(key) ?? [];
+    group.push(pool);
+    groups.set(key, group);
+  }
+  return Array.from(groups, ([key, pools]) => {
+    const blocked = pools.filter(p => !isPoolAvailable(p));
+    const limiting = blocked.length
+      ? blocked.sort((a, b) => (b.nextResetAt ? Date.parse(b.nextResetAt) : Infinity) -
+          (a.nextResetAt ? Date.parse(a.nextResetAt) : Infinity))[0]!
+      : pools.sort((a, b) => getPoolCapacityScore(a) - getPoolCapacityScore(b))[0]!;
+    return { ...limiting, poolKey: key };
+  });
+}
+
 export function computeRecommendations(
   accounts: AccountDto[],
   settings: AppSettingDto,
@@ -49,9 +70,10 @@ export function computeRecommendations(
   const sceneMap = new Map<string, { label: string; category: string; entries: SceneEntry[] }>();
 
   for (const account of sortedAccounts) {
-    for (const pool of account.pools) {
-      if (!pool.enabled) continue;
-      if (pool.category !== "antigravity" && pool.category !== "gemini") continue;
+    const googleUnavailable = ["error", "needs_login", "stale"].includes(account.syncStatus);
+    if (account.expiryDate && (subscriptionDue(account, now)?.days ?? 0) < 0) continue;
+    for (const pool of scenePools(account)) {
+      if (pool.category === "gemini" && googleUnavailable) continue;
 
       const existing = sceneMap.get(pool.poolKey);
       if (existing) {

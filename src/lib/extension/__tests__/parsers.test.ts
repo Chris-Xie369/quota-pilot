@@ -15,7 +15,17 @@ import {
 const NOW = new Date("2026-12-11T12:00:00.000Z");
 
 describe("extension URL & auth detection", () => {
+  it("only transfers identified quota fields, never chat or unverified account text", async () => {
+    const { buildDesktopTransfer } = await import("../../../../extension/parsers/index.js");
+    const page = { url: "https://gemini.google.com/usage", accountHints: ["Google Account: a@x.org"], bodyText: "Current usage\n30% used\nprivate chat" };
+    const json = buildDesktopTransfer(page);
+    expect(json).not.toContain("private chat");
+    expect(JSON.parse(json)).toMatchObject({ accountKey: "a@x.org", pools: [{ percentage: 70 }] });
+    expect(() => buildDesktopTransfer({ ...page, accountHints: [] })).toThrow();
+    expect(() => buildDesktopTransfer({ ...page, url: "https://accounts.google.com/" })).toThrow();
+  });
   it("detects supported Google sources and auth URLs", () => {
+    expect(detectSourceFromUrl("https://one.google.com/u/1/ai/credits")).toBe("google_ai_credits");
     expect(detectSourceFromUrl("https://flow.google.com/")).toBe("google_flow");
     expect(detectSourceFromUrl("https://labs.google/fx/tools/flow")).toBe("google_flow");
     expect(detectSourceFromUrl("https://one.google.com/settings?hl=zh-CN")).toBe("google_one");
@@ -108,6 +118,20 @@ describe("Google Flow parser (Priority 1)", () => {
 });
 
 describe("Google One parser (Priority 1)", () => {
+  it("ignores promotional tiers and prices next to an active plan", () => {
+    const page = (bodyText: string) => parseGoogleOneSnapshot({ url: "https://one.google.com/settings", bodyText }, NOW);
+    const active = page("当前方案\nGoogle AI Pro\n由 Jio 提供\n升级到 Google AI Ultra\n$249.99/month");
+    expect(active.account.planTier).toBe("AI Pro");
+    expect(active.account.monthlyCost).toBeUndefined();
+    expect(page("Upgrade to Google AI Ultra\n$249.99/month").account).toEqual({});
+  });
+
+  it("preserves exact annual renewal and expiry dates instead of monthly guesses", () => {
+    const res = parseGoogleOneSnapshot({ url: "https://one.google.com/settings", bodyText: "Your plan\nGoogle AI Pro\nRenews on Jan 11, 2028" }, NOW);
+    expect(res.account).toMatchObject({ renewalDate: "2028-01-11" });
+    const cancelled = parseGoogleOneSnapshot({ url: "https://one.google.com/settings", bodyText: "当前方案\nGoogle AI Pro\n会员资格到期日期：2027年3月2日" }, NOW);
+    expect(cancelled.account).toMatchObject({ expiryDate: "2027-03-02" });
+  });
   it("parses AI Pro English subscription, monthly USD price, and billing day", () => {
     const res = parseGoogleOneSnapshot(
       {
@@ -127,6 +151,7 @@ describe("Google One parser (Priority 1)", () => {
       monthlyCost: 19.99,
       currency: "USD",
       billingDay: 11,
+      renewalDate: "2027-01-11",
     });
   });
 
@@ -144,6 +169,7 @@ describe("Google One parser (Priority 1)", () => {
     expect(res.account).toEqual({
       planTier: "AI Ultra",
       billingDay: 18,
+      renewalDate: "2027-01-18",
       billingProvider: "Apple App Store",
     });
     expect(res.account.monthlyCost).toBeUndefined();
@@ -389,6 +415,7 @@ describe("Desktop Radar HUD parser additions & bug fixes", () => {
     expect(zeroEn.pools[0]).toMatchObject({
       poolKey: "ai_credits",
       remainingValue: 0,
+      resetType: "manual",
     });
 
     const zeroZh = parsePageSnapshot(

@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { mapPoolToDto } from "@/lib/quota/mapper";
 import {
+  applyDueResets,
   computeInitialNextResetAt,
   getAppTimeZone,
 } from "@/lib/quota/reset-engine";
@@ -22,6 +23,7 @@ export async function POST(request: Request) {
     }
 
     const input = parsed.data;
+    await applyDueResets(prisma);
     const account = await prisma.account.findUnique({
       where: { id: input.accountId },
       include: { pools: true },
@@ -48,7 +50,7 @@ export async function POST(request: Request) {
     const now = new Date();
     const timeZone = getAppTimeZone();
 
-    const nextResetAt = computeInitialNextResetAt(
+    const nextResetAt = input.nextResetAt ? new Date(input.nextResetAt) : computeInitialNextResetAt(
       {
         resetType: input.resetType,
         dailyResetTime: input.dailyResetTime,
@@ -59,7 +61,7 @@ export async function POST(request: Request) {
     );
 
     const totalValue =
-      input.mode === "numeric" ? (input.totalValue ?? 100) : null;
+      input.mode === "numeric" ? (input.totalValue ?? null) : null;
     const remainingValue =
       input.mode === "numeric"
         ? (input.remainingValue ?? totalValue ?? 100)
@@ -79,6 +81,7 @@ export async function POST(request: Request) {
         poolKey,
         mode: input.mode,
         status: input.mode === "status" ? input.status : null,
+        percentage: input.percentage ?? null,
         remainingValue,
         totalValue,
         unit: input.mode === "numeric" ? (input.unit ?? "次") : null,

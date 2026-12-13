@@ -48,13 +48,16 @@ export function detectSourceFromUrl(rawUrl) {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const path = parsed.pathname.toLowerCase();
+  const path = parsed.pathname.toLowerCase().replace(/^\/u\/\d+(?=\/)/, "");
 
+  if (host === "me.developers.google.com" && path.startsWith("/benefits")) return "developer";
+  if (host === "colab.research.google.com" && /^\/(?:signup|resources|account|subscription)(?:\/|$)/.test(path)) return "colab";
+  if (host === "aistudio.google.com" && /^\/(?:billing|spend)(?:\/|$)/.test(path)) return "ai_studio";
   if (host === "accounts.google.com") return "google_auth";
   if (host === "flow.google.com" || (host === "labs.google" && path.startsWith("/fx"))) {
     return "google_flow";
   }
-  if (host === "one.google.com" && path.startsWith("/ai/credits")) {
+  if (host === "one.google.com" && (path.startsWith("/ai/credits") || path.startsWith("/ai/activity"))) {
     return "google_ai_credits";
   }
   if (host === "one.google.com") return "google_one";
@@ -144,6 +147,8 @@ export function extractDetectedEmail(snapshot, source) {
     ? snapshot.accountHints
     : [];
 
+  const avatar = hints.find(h => /Google\s*(?:Account|账号|账户)/i.test(h) && extractFirstEmail(h));
+  if (avatar) return extractFirstEmail(avatar);
   for (const hint of hints) {
     const email = extractFirstEmail(hint);
     if (email) return email;

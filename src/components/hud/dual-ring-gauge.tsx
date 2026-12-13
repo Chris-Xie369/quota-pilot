@@ -8,6 +8,8 @@ import { resolveInnerRingColor, resolveOuterRingColor } from "./types";
 
 interface DualRingGaugeProps {
   metrics: AccountRingMetrics;
+  showWeekly: boolean;
+  showShort: boolean;
   accountName?: string;
   isDark?: boolean;
   size?: number;
@@ -21,11 +23,14 @@ interface DualRingGaugeProps {
  */
 export function DualRingGauge({
   metrics,
+  showWeekly,
+  showShort,
   accountName,
   isDark = true,
   size = 48,
   className,
 }: DualRingGaugeProps) {
+  const empty = !showWeekly && !showShort;
   const outerPct = clampPercentage(metrics.outerWeeklyPct);
   const innerPct = clampPercentage(metrics.innerShortPct);
   const bottleneckPct = clampPercentage(metrics.bottleneckPct);
@@ -56,7 +61,7 @@ export function DualRingGauge({
           ? "#F1F5F9"
           : "#0F172A";
 
-  const ariaLabel = `${accountName ? `${accountName} ` : ""}外环7天剩余 ${outerPct}%，内环5小时剩余 ${innerPct}%，当前瓶颈 ${bottleneckPct}%`;
+  const ariaLabel = empty ? "暂无额度数据" : `${accountName ? `${accountName} ` : ""}外环7天剩余 ${showWeekly ? outerPct + "%" : "未知"}，内环5小时剩余 ${showShort ? innerPct + "%" : "未知"}，当前瓶颈 ${bottleneckPct}%`;
 
   return (
     <div
@@ -91,7 +96,7 @@ export function DualRingGauge({
           cy="24"
           r={outerRadius}
           fill="none"
-          stroke={outerColor}
+          stroke={showWeekly ? outerColor : "transparent"}
           strokeWidth="3"
           strokeLinecap="round"
           strokeDasharray={outerCircumference}
@@ -113,7 +118,7 @@ export function DualRingGauge({
           cy="24"
           r={innerRadius}
           fill="none"
-          stroke={innerColor}
+          stroke={showShort ? innerColor : "transparent"}
           strokeWidth="2.8"
           strokeLinecap="round"
           strokeDasharray={innerCircumference}
@@ -126,7 +131,7 @@ export function DualRingGauge({
         className="pointer-events-none absolute inset-0 flex items-center justify-center text-[12px] font-bold tracking-[-0.04em] tabular-nums leading-none"
         style={{ color: centerTextColor }}
       >
-        {bottleneckPct}%
+        {empty ? "—" : bottleneckPct + "%"}
       </span>
     </div>
   );

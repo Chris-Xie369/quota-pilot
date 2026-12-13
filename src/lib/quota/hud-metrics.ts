@@ -22,7 +22,7 @@ export function isRealPoolSource(
   return pool.lastUpdatedBy === "api" || pool.lastUpdatedBy === "auto_reset";
 }
 
-function isWeeklyPool(pool: QuotaPoolDto): boolean {
+export function isWeeklyPool(pool: QuotaPoolDto): boolean {
   if (pool.category === "credits" || pool.category === "cloud_credit") {
     return false;
   }
@@ -31,7 +31,7 @@ function isWeeklyPool(pool: QuotaPoolDto): boolean {
   return pool.windowLabel?.trim().toLowerCase() === "7d";
 }
 
-function isShortWindowPool(pool: QuotaPoolDto): boolean {
+export function isShortWindowPool(pool: QuotaPoolDto): boolean {
   if (isWeeklyPool(pool)) return false;
   if (pool.category === "credits" || pool.category === "cloud_credit") {
     return false;

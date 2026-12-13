@@ -58,6 +58,8 @@ export async function POST(request: Request) {
             colorTag: acc.colorTag,
             planTier: acc.planTier,
             ecosystemTagsJson: JSON.stringify(acc.ecosystemTags),
+            renewalDate: acc.renewalDate,
+            expiryDate: acc.expiryDate,
             billingDay: acc.billingDay ?? null,
             monthlyCost: acc.monthlyCost ?? null,
             currency: acc.currency ?? "USD",

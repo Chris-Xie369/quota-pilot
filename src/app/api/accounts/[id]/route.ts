@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { mapAccountToDto } from "@/lib/quota/mapper";
-import { getAppTimeZone } from "@/lib/quota/reset-engine";
+import { applyDueResets, getAppTimeZone } from "@/lib/quota/reset-engine";
 import {
   buildOptionalTemplatePool,
   OPTIONAL_POOL_TEMPLATES,
@@ -26,6 +26,7 @@ export async function PATCH(
       );
     }
 
+    await applyDueResets(prisma);
     const existing = await prisma.account.findUnique({
       where: { id },
       include: { pools: true },
@@ -53,6 +54,8 @@ export async function PATCH(
           ...(input.ecosystemTags !== undefined
             ? { ecosystemTagsJson: JSON.stringify(input.ecosystemTags) }
             : {}),
+          renewalDate: input.renewalDate,
+          expiryDate: input.expiryDate,
           ...(input.billingDay !== undefined
             ? { billingDay: input.billingDay }
             : {}),
@@ -122,6 +125,7 @@ export async function DELETE(
 ) {
   try {
     const { id } = await context.params;
+    await applyDueResets(prisma);
     const existing = await prisma.account.findUnique({
       where: { id },
       select: { id: true },

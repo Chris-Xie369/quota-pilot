@@ -11,39 +11,12 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
   const detectedEmail = extractDetectedEmail(snapshot, "google_one");
   const warnings = [];
 
-  // 1. Plan tier detection: prefer explicit "Current plan / 当前状态" section so upsell text cannot override
-  const currentSectionMatch = combined.match(
-    /(?:当前状态|当前方案|Current\s+plan|Your\s+plan)[\s\S]{0,180}/i,
-  );
-  const tierScope = currentSectionMatch ? currentSectionMatch[0] : combined;
-
-  let planTier = null;
-  if (/\bGoogle\s+AI\s+Ultra\b|\bAI\s+Ultra\b/i.test(tierScope)) {
-    planTier = "AI Ultra";
-  } else if (
-    /\bGoogle\s+AI\s+Pro\b|\bGoogle\s+One\s+AI\s+Premium\b|\bAI\s+Pro\b|\bAI\s+Premium\b/i.test(
-      tierScope,
-    )
-  ) {
-    planTier = "AI Pro";
-  } else if (/\bGoogle\s+AI\s+Plus\b|\bAI\s+Plus\b/i.test(tierScope)) {
-    planTier = "AI Plus";
-  }
-
-  // Fallback to full text only if current-plan section didn't match
-  if (!planTier && tierScope !== combined) {
-    if (/\bGoogle\s+AI\s+Ultra\b|\bAI\s+Ultra\b/i.test(combined)) {
-      planTier = "AI Ultra";
-    } else if (
-      /\bGoogle\s+AI\s+Pro\b|\bGoogle\s+One\s+AI\s+Premium\b|\bAI\s+Pro\b|\bAI\s+Premium\b/i.test(
-        combined,
-      )
-    ) {
-      planTier = "AI Pro";
-    } else if (/\bGoogle\s+AI\s+Plus\b|\bAI\s+Plus\b/i.test(combined)) {
-      planTier = "AI Plus";
-    }
-  }
+  // Stop at the upgrade section. A higher tier in an offer is not the active plan.
+  const section = combined.match(/(?:当前状态|当前方案|当前套餐|Current\s+plan|Your\s+plan)[\s\S]*/i);
+  const active = (section?.[0] ?? combined)
+    .split(/(?:升级(?:到|至|方案|套餐)?|其他方案|比较方案|\bupgrade\b|other plans|compare plans|start (?:a |your )?free trial)/i)[0];
+  const tier = active.match(/\b(?:Google\s+(?:One\s+)?)?AI\s+(Ultra|Pro|Plus|Premium)\b/i)?.[1].toLowerCase();
+  const planTier = tier === "ultra" ? "AI Ultra" : tier === "plus" ? "AI Plus" : tier ? "AI Pro" : null;
 
   // 2. Price & currency detection (look near billing period words, never treat credits as money)
   let monthlyCost = null;
@@ -51,11 +24,11 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
 
   const billingManagedThirdParty =
     /managed\s+(?:through|by)\s+(?:apple|google\s+play)|billed\s+through\s+(?:apple|app\s+store|google\s+play)|provided\s+by\s+\S+|由\s*(?:Apple(?:\s+App\s+Store)?|App\s*Store|Google\s*Play)\s*(?:管理|扣费|代扣)|由[^\n\r]{1,20}提供/i.test(
-      combined,
+      active,
     );
 
   // Match monthly price pattern
-  const lines = combined
+  const lines = active
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -91,21 +64,24 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
 
   // 2b. Third-party billing provider extraction
   let billingProvider = null;
-  if (
+  const managed = active.match(/通过\s*([^\s]{1,30}?)\s*管理您?的?\s*Google One/i);
+  if (managed) {
+    billingProvider = managed[1];
+  } else if (
     /managed\s+(?:through|by)\s+apple|billed\s+through\s+(?:apple|app\s+store)|由\s*(?:Apple(?:\s+App\s+Store)?|App\s*Store)\s*(?:管理|扣费|代扣|提供)/i.test(
-      combined,
+      active,
     )
   ) {
     billingProvider = "Apple App Store";
   } else if (
     /managed\s+(?:through|by)\s+google\s+play|billed\s+through\s+google\s+play|由\s*Google\s*Play\s*(?:管理|扣费|代扣|提供)/i.test(
-      combined,
+      active,
     )
   ) {
     billingProvider = "Google Play";
   } else {
-    const zhProvidedMatch = combined.match(/由\s*([^\s提供]{1,24})\s*提供/);
-    const enProvidedMatch = combined.match(/provided\s+by\s+([^\s.,;\n\r]+)/i);
+    const zhProvidedMatch = active.match(/由\s*([^\s提供]{1,24})\s*提供/);
+    const enProvidedMatch = active.match(/provided\s+by\s+([^\s.,;\n\r]+)/i);
     if (zhProvidedMatch && zhProvidedMatch[1]) {
       billingProvider = zhProvidedMatch[1].trim();
     } else if (enProvidedMatch && enProvidedMatch[1]) {
@@ -115,19 +91,23 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
     }
   }
 
-  // 3. Next billing / renewal day
-  let billingDay = null;
-  const billingSnippetMatch = combined.match(
-    /(?:next\s+(?:billing|payment|charge)(?:\s+date)?|renews?(?:\s+on)?|billing\s+date|下次(?:扣费|付款|续费|续订)(?:日期)?|续订日期)[^\n\r]{0,50}|每月\s*\d{1,2}\s*[日号]\s*(?:扣费|付款|续费|续订)?/i,
+  // Calendar dates must retain their year and month, including annual renewals.
+  const renewal = active.match(
+    /(?:next\s+(?:billing|payment|charge)(?:\s+date)?|renews?(?:\s+on)?|billing\s+date|下次(?:扣费|付款|续费|续订)(?:日期)?|续订日期)[:：\s]*[^\n\r]{1,50}|每月\s*\d{1,2}\s*[日号]\s*(?:扣费|付款|续费|续订)?/i,
   );
-  if (billingSnippetMatch) {
-    const parsedDate = parseDateAndDay(billingSnippetMatch[0], now);
-    if (parsedDate.dayOfMonth !== null) {
-      billingDay = parsedDate.dayOfMonth;
-    }
-  }
-
+  const expiry = active.match(
+    /(?:subscription\s+(?:ends|expires)|membership\s+(?:ends|expires)|expires\s+on|(?:会员资格|订阅|套餐|服务)?到期日期|(?:会员资格|订阅|套餐|服务)将?于)[:：\s]*[^\n\r]{1,50}/i,
+  );
+  const snippet = expiry?.[0] ?? renewal?.[0];
+  const parsed = snippet && parseDateAndDay(snippet, now);
+  const billingDay = !expiry && parsed ? parsed.dayOfMonth : null;
   const account = {};
+  if (parsed?.iso) {
+    const date = new Date(parsed.iso);
+    const calendar = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+    if (expiry) account.expiryDate = calendar;
+    else account.renewalDate = calendar;
+  }
   if (planTier) account.planTier = planTier;
   if (monthlyCost !== null) account.monthlyCost = monthlyCost;
   if (currency) account.currency = currency;
@@ -146,7 +126,9 @@ export function parseGoogleOneSnapshot(snapshot, now = new Date()) {
   } else if (billingProvider) {
     parts.push(billingProvider);
   }
-  if (billingDay !== null) parts.push(`每月${billingDay}日`);
+  if (account.expiryDate) parts.push(`${account.expiryDate} 到期`);
+  else if (account.renewalDate) parts.push(`${account.renewalDate} 续费`);
+  else if (billingDay !== null) parts.push(`每月${billingDay}日`);
 
   return {
     source: "google_one",

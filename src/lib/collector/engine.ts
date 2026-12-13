@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright-core";
+import { applyDueResets } from "@/lib/quota/reset-engine";
 import { prisma } from "@/lib/prisma";
 import { applyBatchSyncToDatabase } from "@/lib/quota/sync-service";
 import { syncQuotaBatchSchema } from "@/lib/validators";
@@ -309,17 +310,20 @@ async function moveProfileDirectory(fromDir: string, toDir: string): Promise<voi
   if (fromDir === toDir) return;
   fs.mkdirSync(path.dirname(toDir), { recursive: true });
 
+  const backup = toDir + ".bak-" + randomUUID();
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
-      if (fs.existsSync(toDir)) {
-        fs.rmSync(toDir, { recursive: true, force: true });
-      }
+      if (fs.existsSync(toDir)) fs.renameSync(toDir, backup);
       fs.renameSync(fromDir, toDir);
-      return;
     } catch {
+      if (fs.existsSync(backup) && !fs.existsSync(toDir)) fs.renameSync(backup, toDir);
       await sleep(350);
+      continue;
     }
+    if (fs.existsSync(backup)) fs.rmSync(backup, { recursive: true, force: true });
+    return;
   }
+  throw new Error("账号已保存，但未保存登录状态。请关闭独立窗口后重试");
 }
 
 async function safeCapture(page: Page): Promise<PageSnapshot | null> {
@@ -393,11 +397,12 @@ async function waitForGoogleOneLogin(
       const snap = await safeCapture(page);
       if (snap) {
         const parsed = parsePageSnapshot(snap, new Date());
-        if (!parsed.blocked) {
+        if (!parsed.blocked && parsed.detectedEmail) {
           // Wait briefly for Google One subscription & price details to hydrate
           await sleep(2500);
           const settledSnap = (await safeCapture(page)) ?? snap;
           const settledParsed = parsePageSnapshot(settledSnap, new Date());
+          if (settledParsed.blocked || settledParsed.detectedEmail !== parsed.detectedEmail) continue;
           return {
             ok: true,
             page,
@@ -566,12 +571,16 @@ function hasExtractedRealFields(parsedBatch: {
     planTier?: unknown;
     monthlyCost?: unknown;
     billingDay?: unknown;
+    renewalDate?: unknown;
+    expiryDate?: unknown;
+    billingProvider?: unknown;
   };
 }): boolean {
   return (
     parsedBatch.pools.length > 0 ||
     Boolean(parsedBatch.account?.planTier) ||
     parsedBatch.account?.monthlyCost !== undefined ||
+    Boolean(parsedBatch.account?.expiryDate || parsedBatch.account?.renewalDate || parsedBatch.account?.billingProvider) ||
     parsedBatch.account?.billingDay !== undefined
   );
 }
@@ -640,17 +649,17 @@ export function startInteractiveConnectJob(params?: {
   state.message = "正在启动本机隔离 Chrome 窗口...";
 
   void (async () => {
-    const tempProfileDir = reloginId
-      ? getAccountProfileDir(reloginId)
-      : path.join(getProfilesRoot(), `pending-${randomUUID()}`);
+    const tempProfileDir = path.join(getProfilesRoot(), `pending-${randomUUID()}`);
 
     let session: LaunchedChromeSession | null = null;
     try {
       let existingAccount = null;
       if (reloginId) {
+        await applyDueResets(prisma);
         existingAccount = await prisma.account.findUnique({
           where: { id: reloginId },
         });
+        if (!existingAccount) throw new Error("账号不存在");
       }
 
       session = await launchChromeWithCdp({
@@ -680,7 +689,7 @@ export function startInteractiveConnectJob(params?: {
         return;
       }
 
-      if (!collected.ok) {
+      if (!collected.ok && !collected.parsedResults.some(p => !p.blocked && p.detectedEmail)) {
         if (reloginId) {
           await prisma.account
             .update({
@@ -703,11 +712,12 @@ export function startInteractiveConnectJob(params?: {
       state.phase = "saving";
       state.message = "正在保存真实额度到云端...";
 
-      const accountKey =
-        collected.detectedEmail ||
-        existingAccount?.accountKey ||
-        existingAccount?.emailHint ||
-        (reloginId ? `account:${reloginId}` : `google-${Date.now()}`);
+      const accountKey = collected.parsedResults.find(p => !p.blocked && p.detectedEmail)?.detectedEmail;
+      if (!accountKey) throw new Error("未识别到登录邮箱，请核对后重试");
+      const expected = existingAccount?.accountKey?.includes("@") ? existingAccount.accountKey : existingAccount?.emailHint;
+      if (expected?.includes("@") && expected.trim().toLowerCase() !== accountKey.toLowerCase()) {
+        throw new Error("登录邮箱与目标不同，原账号已保留");
+      }
 
       const rawPayload = buildBatchSyncPayload({
         accountKey,
@@ -719,23 +729,22 @@ export function startInteractiveConnectJob(params?: {
       });
 
       const parsedBatch = syncQuotaBatchSchema.parse(rawPayload);
-      if (!hasExtractedRealFields(parsedBatch)) {
-        if (!reloginId && fs.existsSync(tempProfileDir)) {
-          fs.rmSync(tempProfileDir, { recursive: true, force: true });
-        }
-        state.phase = "error";
-        state.message = "未能从页面提取到真实额度字段，请点右上角「⋯ → 采集设置与诊断」查看详情";
-        state.lastResult = { ok: false, error: state.message };
-        return;
+      const partial = !collected.ok || !hasExtractedRealFields(parsedBatch);
+      if (partial) {
+        parsedBatch.syncStatus = collected.needsLogin ? "needs_login" : "stale";
+        parsedBatch.syncError = "已保存账号，尚未读到完整权益，请稍后刷新";
       }
 
       const saved = await applyBatchSyncToDatabase(parsedBatch, {
         accountIdHint: reloginId,
       });
 
-      if (!reloginId) {
-        const finalProfileDir = getAccountProfileDir(saved.account.id);
-        await moveProfileDirectory(tempProfileDir, finalProfileDir);
+      await moveProfileDirectory(tempProfileDir, getAccountProfileDir(saved.account.id));
+      if (partial) {
+        state.phase = collected.needsLogin ? "needs_login" : "error";
+        state.message = parsedBatch.syncError!;
+        state.lastResult = { ok: false, accountId: saved.account.id, error: state.message };
+        return;
       }
 
       const summary = summarizeCollectedResults(collected.parsedResults);
@@ -753,6 +762,9 @@ export function startInteractiveConnectJob(params?: {
       state.message = err instanceof Error ? err.message : "启动登录窗口失败";
       state.lastResult = { ok: false, error: state.message };
     } finally {
+      if (fs.existsSync(tempProfileDir)) {
+        await fs.promises.rm(tempProfileDir, { recursive: true, force: true }).catch(() => {});
+      }
       state.busy = false;
       state.finishedAt = new Date().toISOString();
     }
@@ -772,6 +784,7 @@ async function refreshAccountInternal(
   diagnostics: CollectorDiagnosticItem[];
 }> {
   const state = getInternalState();
+  await applyDueResets(prisma);
   const account = await prisma.account.findUnique({ where: { id: accountId } });
   if (!account) {
     return { ok: false, error: "未找到目标账号", diagnostics: [] };
@@ -827,6 +840,10 @@ async function refreshAccountInternal(
       };
     }
 
+    const expected = account.accountKey?.includes("@") ? account.accountKey : account.emailHint;
+    if (expected?.includes("@") && collected.detectedEmail && expected.trim().toLowerCase() !== collected.detectedEmail.toLowerCase()) {
+      throw new Error("登录邮箱与目标不同，已保留原数据");
+    }
     const accountKey =
       collected.detectedEmail ||
       account.accountKey ||
@@ -935,6 +952,7 @@ export function startRefreshJob(params?: {
         return;
       }
 
+      await applyDueResets(prisma);
       const accounts = await prisma.account.findMany({
         orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
       });

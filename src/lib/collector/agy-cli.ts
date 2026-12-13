@@ -68,10 +68,12 @@ export function detectAgyCli(): AgyCliAvailability {
 }
 
 interface AgyUsageJson {
+  email?: string;
   status?: string;
   command?: {
     name?: string;
     data?: {
+      email?: string;
       groups?: Array<{
         name?: string;
         buckets?: Array<{
@@ -151,10 +153,16 @@ function mapBucketIdToPoolMeta(bucketId: string | undefined): {
 }
 
 export function parseAgyUsageOutput(rawJson: string): {
+  email?: string;
   pools: SyncBatchPoolInput[];
   summaryParts: string[];
 } {
   const parsed = JSON.parse(rawJson) as AgyUsageJson;
+  const emails = [parsed.email, parsed.command?.data?.email]
+    .map(value => value?.trim().toLowerCase()).filter((v): v is string => !!v);
+  if (new Set(emails).size > 1 || emails.some(e => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))) {
+    throw new Error("Antigravity 上报邮箱无效或不一致");
+  }
   const groups = parsed.command?.data?.groups ?? [];
   const pools: SyncBatchPoolInput[] = [];
   const summaryParts: string[] = [];
@@ -163,10 +171,8 @@ export function parseAgyUsageOutput(rawJson: string): {
     for (const bucket of group.buckets ?? []) {
       const meta = mapBucketIdToPoolMeta(bucket.id);
       if (!meta) continue;
-      const fraction =
-        typeof bucket.remaining_fraction === "number"
-          ? bucket.remaining_fraction
-          : 1;
+      const fraction = bucket.remaining_fraction;
+      if (typeof fraction !== "number" || !Number.isFinite(fraction)) continue;
       const pct = Math.max(0, Math.min(100, Math.round(fraction * 100)));
       const nextResetAt = normalizeResetIso(bucket.reset_time);
 
@@ -189,7 +195,7 @@ export function parseAgyUsageOutput(rawJson: string): {
     }
   }
 
-  return { pools, summaryParts };
+  return { pools, summaryParts, email: emails[0] };
 }
 
 export function parseAgyCreditsOutput(
@@ -211,6 +217,7 @@ export async function collectLocalAgyQuotas(agyPath: string): Promise<{
   ok: boolean;
   pools: SyncBatchPoolInput[];
   summary: string;
+  email?: string;
   error?: string;
 }> {
   try {
@@ -224,7 +231,7 @@ export async function collectLocalAgyQuotas(agyPath: string): Promise<{
       },
     );
 
-    const { pools, summaryParts } = parseAgyUsageOutput(usageOut);
+    const { pools, summaryParts, email } = parseAgyUsageOutput(usageOut);
     if (pools.length === 0) {
       return {
         ok: false,
@@ -245,7 +252,7 @@ export async function collectLocalAgyQuotas(agyPath: string): Promise<{
         },
       );
       const credits = parseAgyCreditsOutput(creditsOut);
-      if (credits && credits.remainingCredits > 0) {
+      if (credits && credits.remainingCredits >= 0) {
         pools.push({
           poolKey: "ag_ai_credits",
           category: "credits",
@@ -266,6 +273,7 @@ export async function collectLocalAgyQuotas(agyPath: string): Promise<{
 
     return {
       ok: true,
+      email,
       pools,
       summary: summaryParts.join(" · "),
     };

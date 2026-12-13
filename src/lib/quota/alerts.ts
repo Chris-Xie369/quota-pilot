@@ -58,6 +58,24 @@ export function getDaysUntilBillingInTimeZone(
   };
 }
 
+export function subscriptionDue(
+  account: Pick<AccountDto, "billingDay" | "renewalDate" | "expiryDate">,
+  now: Date,
+  timeZone = getAppTimeZone(),
+) {
+  const date = account.expiryDate || account.renewalDate;
+  if (date) {
+    const target = Date.parse(date + "T00:00:00Z");
+    if (!Number.isFinite(target) || new Date(target).toISOString().slice(0, 10) !== date) return null;
+    const today = getZonedParts(now, timeZone);
+    return {
+      days: (target - Date.UTC(today.year, today.month - 1, today.day)) / DAY_MS,
+      cycleKey: date,
+    };
+  }
+  return account.billingDay ? getDaysUntilBillingInTimeZone(account.billingDay, now, timeZone) : null;
+}
+
 export function computeAlerts(
   accounts: AccountDto[],
   settings: AppSettingDto,
@@ -112,21 +130,18 @@ export function computeAlerts(
       });
     }
 
-    if (account.billingDay && settings.billingAlertDays > 0) {
-      const { days, cycleKey } = getDaysUntilBillingInTimeZone(
-        account.billingDay,
-        now,
-        timeZone,
-      );
-
+    const due = subscriptionDue(account, now, timeZone);
+    if (due && settings.billingAlertDays > 0) {
+      const { days, cycleKey } = due;
       if (
-        days <= settings.billingAlertDays &&
+        days >= 0 && days <= settings.billingAlertDays &&
         account.billingAlertDismissedCycle !== cycleKey
       ) {
         const severity = days <= 1 ? "danger" : "warning";
         const costText = formatCurrency(account.monthlyCost, account.currency);
-        const dayText = days === 0 ? "今日扣费" : `${days} 天后扣费`;
-        const costPart = costText ? `（${costText}/月）` : "";
+        const event = account.expiryDate ? "到期" : account.renewalDate ? "续费" : "扣费";
+        const dayText = (days === 0 ? "今日" : `${days} 天后`) + event;
+        const costPart = costText && !account.expiryDate ? `（${costText}/月）` : "";
 
         alerts.push({
           id: `billing:${account.id}`,
@@ -136,8 +151,9 @@ export function computeAlerts(
           accountName: account.name,
           colorTag: account.colorTag,
           title: `${account.name}（${account.planTier}）${dayText}${costPart}`,
-          detail:
-            account.ecosystemTags.length > 0
+          detail: account.expiryDate ? `订阅将于 ${account.expiryDate} 到期`
+            : account.renewalDate ? `下次续费日期 ${account.renewalDate}`
+            : account.ecosystemTags.length > 0
               ? `请结合生态标签确认是否继续续费`
               : `每月 ${account.billingDay} 号自动扣费，请确认是否继续续费`,
           ecosystemTags: account.ecosystemTags,

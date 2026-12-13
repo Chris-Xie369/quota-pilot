@@ -84,9 +84,7 @@ export function TelemetryBar({
           : "text-[var(--qp-text)]";
 
   const rightStatusText = isManualOnly
-    ? pool.lastUpdatedBy === "manual"
-      ? "手动"
-      : "快照"
+    ? compactCountdown ? `手动 ${compactCountdown}` : "手动"
     : !accountLive
       ? compactCountdown
         ? `快照 ${compactCountdown}`
@@ -104,7 +102,7 @@ export function TelemetryBar({
       aria-expanded={selected}
       title={`${pool.name} · ${pace.tooltip} · 点击展开遥测详情与校准`}
       className={cn(
-        "group flex w-full items-center gap-2 rounded-md px-1.5 text-left transition-colors cursor-pointer",
+        "group flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-left transition-colors cursor-pointer",
         isWeb ? "min-h-[40px] sm:min-h-[26px]" : "min-h-[24px]",
         selected
           ? "bg-[var(--qp-surface-2)] ring-1 ring-[var(--qp-accent)]/50"
@@ -137,7 +135,7 @@ export function TelemetryBar({
       {/* Center 6px slim telemetry bar + overburn segment + 2px Pace Tick */}
       <div
         className={cn(
-          "relative h-[6px] min-w-[48px] flex-1 overflow-visible rounded-full",
+          "relative h-[6px] min-w-[16px] flex-1 overflow-visible rounded-full",
           isSnapshot && "opacity-60",
         )}
         style={{ backgroundColor: "var(--qp-track)" }}

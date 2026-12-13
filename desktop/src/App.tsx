@@ -20,6 +20,12 @@ import type {
   QuotaStatus,
 } from "@/types/quota";
 import {
+  addLocalAccounts,
+  importGooglePage,
+  addManualPool,
+  cancelCollector,
+  listChromeEmails,
+  openChromeSource,
   bindPendingAgyAccount,
   cleanupManualPools,
   connectGoogleAccount,
@@ -180,6 +186,7 @@ export function App() {
   );
   const [now, setNow] = React.useState<Date>(() => new Date());
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [addRequest, setAddRequest] = React.useState(0);
   const [detailOpen, setDetailOpen] = React.useState(false);
   const [nativeToast, setNativeToast] =
     React.useState<DesktopNotifyPayload | null>(null);
@@ -221,7 +228,7 @@ export function App() {
         if (mounted) applySnapshot(initial);
       })
       .catch(() => {
-        // Fallback state remains usable outside Tauri runtime
+        if (mounted) setNativeToast({ kind: "error", text: "读取本地数据失败，请重新打开面板" });
       });
 
     void onStateUpdated((next) => {
@@ -236,6 +243,10 @@ export function App() {
 
     void onDesktopNotify((payload) => {
       if (!mounted) return;
+      if (payload.kind === "open-add") {
+        setAddRequest(n => n + 1);
+        return;
+      }
       setNativeToast(payload);
     }).then((unlisten) => {
       if (mounted) {
@@ -327,9 +338,9 @@ export function App() {
   // Dynamically resize desktop popover within 360..=540 logical px
   React.useEffect(() => {
     const baseHeight =
-      128 + (alerts.length > 0 ? 34 : 0) + snapshot.accounts.length * 106;
+      182 + (alerts.length > 0 ? 34 : 0) + snapshot.accounts.length * 205;
     const rawHeight = settingsOpen
-      ? 520
+      ? 530
       : detailOpen
         ? baseHeight + 108
         : snapshot.accounts.length === 0
@@ -356,6 +367,13 @@ export function App() {
         const next = await refreshAccounts(account.id);
         applySnapshot(next);
       },
+
+      onImportPage: async batch => applySnapshot(await importGooglePage(batch)),
+      onOpenSource: openChromeSource,
+      onListChromeEmails: listChromeEmails,
+      onAddEmails: async (emails) => applySnapshot(await addLocalAccounts(emails)),
+      onAddPool: async (account, pool) => applySnapshot(await addManualPool(account.id, pool)),
+      onCancelCollector: async () => applySnapshot(await cancelCollector()),
 
       onConnectGoogle: async () => {
         const next = await connectGoogleAccount();
@@ -510,7 +528,7 @@ export function App() {
       },
 
       onPushCloudNow: async () => {
-        const next = await pushCloudSnapshotNow();
+        const next = await pushCloudSnapshotNow(true);
         applySnapshot(next);
       },
 
@@ -538,6 +556,7 @@ export function App() {
         adapter={adapter}
         bridgeStatus={snapshot.bridgeStatus}
         theme={snapshot.config.theme}
+        addRequest={addRequest}
         onSettingsOpenChange={setSettingsOpen}
         onDetailOpenChange={setDetailOpen}
       />

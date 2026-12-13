@@ -71,6 +71,8 @@ export function mapAccountToDto(account: AccountWithPools): AccountDto {
     planTier: account.planTier as PlanTier,
     ecosystemTags: parseEcosystemTags(account.ecosystemTagsJson),
     billingDay: account.billingDay ?? null,
+    renewalDate: account.renewalDate ?? null,
+    expiryDate: account.expiryDate ?? null,
     monthlyCost: account.monthlyCost ?? null,
     currency: account.currency ?? null,
     billingProvider: account.billingProvider ?? null,

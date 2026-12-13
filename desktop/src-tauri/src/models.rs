@@ -123,6 +123,8 @@ pub struct LocalAccount {
     #[serde(default)]
     pub ecosystem_tags: Vec<String>,
     pub billing_day: Option<i32>,
+    pub renewal_date: Option<String>,
+    pub expiry_date: Option<String>,
     pub monthly_cost: Option<f64>,
     pub currency: Option<String>,
     pub billing_provider: Option<String>,
@@ -182,6 +184,12 @@ pub struct AgyInboxPayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalState {
+    #[serde(default)]
+    pub chrome_notices: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub browser_updates: std::collections::HashMap<String, i64>,
+    #[serde(default)]
+    pub last_gemini_web_id: Option<String>,
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
@@ -190,6 +198,8 @@ pub struct LocalState {
     pub settings: LocalSettings,
     #[serde(default)]
     pub active_agy_email: Option<String>,
+    #[serde(default)]
+    pub agy_verified_id: Option<String>,
     #[serde(default)]
     pub pending_agy_snapshot: Option<AgyInboxPayload>,
     #[serde(default)]
@@ -203,10 +213,14 @@ pub struct LocalState {
 impl Default for LocalState {
     fn default() -> Self {
         Self {
+            chrome_notices: Default::default(),
+            browser_updates: Default::default(),
+            last_gemini_web_id: None,
             schema_version: default_schema_version(),
             accounts: Vec::new(),
             settings: LocalSettings::default(),
             active_agy_email: None,
+            agy_verified_id: None,
             pending_agy_snapshot: None,
             last_ingested_inbox_digest: None,
             last_cloud_sync_at: None,
@@ -237,6 +251,8 @@ pub struct LocalConfig {
     #[serde(default)]
     pub agy_bound_account_id: Option<String>,
     #[serde(default)]
+    pub agy_binding_confirmed: bool,
+    #[serde(default)]
     pub cloud_sync_url: String,
     #[serde(default)]
     pub cloud_sync_api_key: String,
@@ -256,6 +272,7 @@ impl Default for LocalConfig {
             include_cloud_billing: false,
             tray_show_remaining: true,
             agy_bound_account_id: None,
+            agy_binding_confirmed: false,
             cloud_sync_url: String::new(),
             cloud_sync_api_key: String::new(),
             cloud_sync_api_key_set: false,
@@ -289,6 +306,15 @@ impl LocalConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBridgeStatus {
+    pub verified_google_ids: Vec<String>,
+    pub agy_verified_id: Option<String>,
+    pub agy_polling: bool,
+    pub agy_poll_error: Option<String>,
+    pub chrome_notices: std::collections::HashMap<String, String>,
+    pub chrome_connected: bool,
+    pub last_gemini_web_id: Option<String>,
+    pub collector_error: Option<String>,
+    pub local_profile_ids: Vec<String>,
     pub collector_busy: bool,
     pub collector_available: bool,
     pub refreshing_account_id: Option<String>,
@@ -303,6 +329,7 @@ pub struct DesktopBridgeStatus {
     pub tray_show_remaining: bool,
     pub agy_hooks_installed: bool,
     pub agy_active_email: Option<String>,
+    pub agy_binding_confirmed: bool,
     pub agy_bound_account_id: Option<String>,
     pub has_pending_agy_snapshot: bool,
     pub pending_agy_summary: Option<String>,
@@ -340,6 +367,15 @@ pub struct PoolCalibrationPatch {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountRenamePatch {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub billing_day: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub renewal_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub expiry_date: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub monthly_cost: Option<Option<f64>>,
+    pub currency: Option<String>,
     pub name: Option<String>,
     pub color_tag: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -408,6 +444,8 @@ pub struct BatchAccountMetaInput {
     pub monthly_cost: Option<f64>,
     pub currency: Option<String>,
     pub billing_day: Option<i32>,
+    pub renewal_date: Option<String>,
+    pub expiry_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -478,6 +516,8 @@ pub struct BackupAccountPayload {
     #[serde(default)]
     pub ecosystem_tags: Vec<String>,
     pub billing_day: Option<i32>,
+    pub renewal_date: Option<String>,
+    pub expiry_date: Option<String>,
     pub monthly_cost: Option<f64>,
     pub currency: Option<String>,
     pub billing_provider: Option<String>,

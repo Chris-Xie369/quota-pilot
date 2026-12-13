@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "QuotaPilot Auto-Sync",
-  "version": "0.2.0",
+  "version": "0.3.6",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvqZeF5F/FAD18tfb8tj4cfAe9Naf25ZaNj0T1D83Ul9zAUqSJFt9xXjytTvVuFK669m1S6GyOqEpFqZ6bmJxR9177UW82/RN76B8T908XqP1fKYRiF8UlaqZIs41f+7qJDpVlEU8paQGDnZqZJP6CzmLkUXdgAFuDcWJk4wFkSBjcvVa7Bi2EjDl6Tg6CETz7UvT/DP6s6Lbrn5G1AefZIitLJM/LAO5l25z9EgZrLH0hYKyJXmUgDP68cwz2TxshurVgEtbxM2mc7RhNnfJd3JHmsR/cJ/GDI6YJWJ22bCxQI4vl/20tP+G1qmzvKlBuck/vG7rswcPyk+ElaMKgQIDAQAB",
   "description": "安全复用本地 Chrome 登录态，自动采集 Google Flow、Google One、Gemini 与 Cloud 额度并同步至 QuotaPilot。",
   "permissions": [
     "storage",
+    "nativeMessaging",
     "alarms",
     "tabs",
     "scripting"
@@ -14,6 +16,9 @@
     "https://flow.google.com/*",
     "https://labs.google/*",
     "https://gemini.google.com/*",
+    "https://colab.research.google.com/*",
+    "https://me.developers.google.com/benefits*",
+    "https://aistudio.google.com/*",
     "https://console.cloud.google.com/*",
     "https://accounts.google.com/*",
     "http://localhost:3000/*",
@@ -49,7 +54,14 @@
         "https://flow.google.com/*",
         "https://labs.google/fx/*",
         "https://gemini.google.com/*",
-        "https://console.cloud.google.com/billing*"
+        "https://console.cloud.google.com/billing*",
+        "https://console.cloud.google.com/u/*/billing*",
+        "https://colab.research.google.com/signup*",
+        "https://colab.research.google.com/resources*",
+        "https://me.developers.google.com/benefits*",
+        "https://aistudio.google.com/billing*",
+        "https://aistudio.google.com/spend*",
+        "https://aistudio.google.com/u/*/billing*"
       ],
       "js": [
         "content/passive-capture.js"

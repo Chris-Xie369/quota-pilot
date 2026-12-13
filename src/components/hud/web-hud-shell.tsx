@@ -259,6 +259,32 @@ export function WebHudShell({ initialData }: WebHudShellProps) {
     () => ({
       mode: "web",
 
+      onAddEmails: async ([email]) => {
+        const res = await fetch("/api/accounts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: email!.split("@")[0]!.slice(0, 60), emailHint: email,
+            planTier: "Custom", applyTemplate: false,
+          }),
+        });
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok || !result.account) throw new Error(result.error || "添加失败，请检查登录状态");
+        setData(prev => ({ ...prev, accounts: [...prev.accounts, result.account] }));
+      },
+
+      onAddPool: async (account, pool) => {
+        const res = await fetch("/api/pools", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...pool, accountId: account.id }),
+        });
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok || !result.pool) throw new Error(result.error || "添加额度失败");
+        setData(prev => ({ ...prev, accounts: prev.accounts.map(a => a.id === account.id
+          ? { ...a, pools: [...a.pools, result.pool] } : a) }));
+      },
+
       onRefreshAll: async () => {
         setRefreshing(true);
         try {
@@ -275,6 +301,7 @@ export function WebHudShell({ initialData }: WebHudShellProps) {
         try {
           const res = await fetch(`/api/pools/${pool.id}`, {
             method: "PATCH",
+            keepalive: true,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(patch),
           });

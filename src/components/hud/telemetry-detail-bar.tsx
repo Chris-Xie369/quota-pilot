@@ -15,6 +15,7 @@ import {
   cn,
   formatCountdown,
   formatNumberCompact,
+  formatShortTime,
   formatUpdateSource,
 } from "@/lib/utils";
 import type { AccountDto, QuotaPoolDto, QuotaStatus } from "@/types/quota";
@@ -126,8 +127,9 @@ export function TelemetryDetailBar({
     void runAction(() => adapter.onReorderAccount?.(account, direction, nextOrder));
   };
 
-  const readoutText =
-    pace.expectedRemainingPct !== null
+  const readoutText = pool.mode === "numeric" && !pool.totalValue
+    ? pool.remainingValue == null ? "当前余额未知，请刷新或填写余量" : `剩余 ${formatNumberCompact(pool.remainingValue)} ${pool.unit ?? ""} · 总额未知`
+    : pace.expectedRemainingPct !== null
       ? `剩余 ${pace.remainingPct}% · 按当前剩余时间参考应剩 ${pace.expectedRemainingPct}% · ${resolvePaceJudgment(pace.state)}`
       : `剩余 ${pace.remainingPct}% · ${resolvePaceJudgment(pace.state)}`;
 
@@ -163,7 +165,7 @@ export function TelemetryDetailBar({
             {resetCountdown ? (
               <span className="inline-flex items-center gap-1 text-[11px] text-[var(--qp-text-secondary)] tabular-nums">
                 <Clock3 className="h-3 w-3" />
-                {resetCountdown}
+                {resetCountdown} · {formatShortTime(pool.nextResetAt!)}
               </span>
             ) : null}
           </div>
@@ -182,7 +184,7 @@ export function TelemetryDetailBar({
                   : "text-[var(--qp-text-secondary)]",
             )}
           >
-            {readoutText}
+            {readoutText} · 更新于 {formatShortTime(pool.updatedAt)}
           </p>
         </div>
 
@@ -404,6 +406,21 @@ export function TelemetryDetailBar({
         </div>
       ) : null}
 
+      {adapter.onUpdatePool && (
+        <form className="mt-2 flex flex-wrap items-center gap-1.5" onSubmit={e => {
+          e.preventDefault();
+          const value = String(new FormData(e.currentTarget).get("time") || "");
+          if (value && Date.parse(value) <= Date.now()) return onNotify("error", "请选择未来的刷新时间");
+          void runAction(() => adapter.onUpdatePool?.(pool, { nextResetAt: value ? new Date(value).toISOString() : null }));
+        }}>
+          <label className="flex flex-wrap items-center gap-1">下次刷新
+            <input type="datetime-local" name="time" key={pool.id + pool.nextResetAt}
+              defaultValue={pool.nextResetAt ? new Date(Date.parse(pool.nextResetAt) - new Date(pool.nextResetAt).getTimezoneOffset() * 60000).toISOString().slice(0,16) : ""}
+              className={cn("min-w-0 rounded border border-[var(--qp-border)] bg-[var(--qp-surface)] px-1", btnHeight)} />
+          </label>
+          <button className={cn("cursor-pointer px-2 font-medium text-[var(--qp-accent)]",btnHeight)} disabled={busy} type="submit">保存时间</button>
+        </form>
+      )}
       {/* Account lightweight management bar */}
       {(adapter.onRenameAccount ||
         adapter.onReorderAccount ||

@@ -6,14 +6,18 @@ import {
   resolveAccountCloudPool,
   resolveAccountCreditsPool,
 } from "@/lib/quota/hud-metrics";
+import { computeRecommendations } from "@/lib/quota/recommender";
 import { cn, formatSyncAgo } from "@/lib/utils";
 import type { AccountDto, DashboardData, QuotaPoolDto } from "@/types/quota";
+import { AccountPanel } from "./account-panel";
 import { HudAccountRow } from "./hud-account-row";
 import { HudSettingsDrawer } from "./hud-settings-drawer";
 import { PilotRibbon } from "./pilot-ribbon";
 import {
   filterAccountPoolsForHudTab,
   getHudThemeTokens,
+  hasVerifiedSource,
+  resolveClientAccounts,
   type DesktopBridgeStatus,
   type HudFilterMode,
   type HudHostAdapter,
@@ -26,6 +30,7 @@ export interface RadarTelemetryHudProps {
   bridgeStatus?: DesktopBridgeStatus;
   theme?: HudThemeMode;
   initialFilter?: HudFilterMode;
+  addRequest?: number;
   onSettingsOpenChange?: (open: boolean) => void;
   onDetailOpenChange?: (open: boolean) => void;
   className?: string;
@@ -64,6 +69,7 @@ export function RadarTelemetryHud({
   bridgeStatus,
   theme = "dark",
   initialFilter = "all",
+  addRequest,
   onSettingsOpenChange,
   onDetailOpenChange,
   className,
@@ -82,6 +88,18 @@ export function RadarTelemetryHud({
     accountId: string;
     poolId: string;
   } | null>(null);
+  const [panel, setPanel] = React.useState<string | null>(null);
+  const [dismissedError, setDismissedError] = React.useState("");
+  const collectorError = bridgeStatus?.collectorError;
+  React.useEffect(() => {
+    if (addRequest) {
+      setSettingsOpen(false);
+      setPanel("add");
+    }
+  }, [addRequest]);
+  React.useEffect(() => {
+    if (!collectorError) setDismissedError("");
+  }, [collectorError]);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [bindPickerOpen, setBindPickerOpen] = React.useState(false);
   const [bindingAgyId, setBindingAgyId] = React.useState<string | null>(null);
@@ -108,8 +126,8 @@ export function RadarTelemetryHud({
   }, [toast]);
 
   React.useEffect(() => {
-    onSettingsOpenChange?.(settingsOpen);
-  }, [settingsOpen, onSettingsOpenChange]);
+    onSettingsOpenChange?.(settingsOpen || !!panel);
+  }, [settingsOpen, panel, onSettingsOpenChange]);
 
   React.useEffect(() => {
     onDetailOpenChange?.(selectedDetail !== null);
@@ -135,7 +153,8 @@ export function RadarTelemetryHud({
     const isBenefitSideTarget =
       pool.id === resolveAccountCreditsPool(acc.pools)?.id ||
       pool.id === resolveAccountCloudPool(acc.pools)?.id;
-    if (!inActiveTab && !isBenefitSideTarget) {
+    const overviewBenefit = filter === "all" && filterAccountPoolsForHudTab(acc.pools,"benefits").some(p => p.id === pool.id);
+    if (!inActiveTab && !isBenefitSideTarget && !overviewBenefit) {
       setSelectedDetail(null);
     }
   }, [data.accounts, filter, selectedDetail]);
@@ -148,7 +167,7 @@ export function RadarTelemetryHud({
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || panel) return;
       if (settingsOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -165,7 +184,7 @@ export function RadarTelemetryHud({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [settingsOpen, isBindPickerVisible, selectedDetail]);
+  }, [settingsOpen, isBindPickerVisible, selectedDetail, panel]);
 
   const showToast = React.useCallback((kind: "info" | "error", text: string) => {
     setToast({ kind, text });
@@ -232,10 +251,52 @@ export function RadarTelemetryHud({
     [],
   );
 
-  const sortedAccounts = React.useMemo(
+  const allAccounts = React.useMemo(
     () => [...data.accounts].sort((a, b) => a.sortOrder - b.sortOrder),
     [data.accounts],
   );
+  const sortedAccounts = React.useMemo(
+    () => allAccounts.filter(a => hasVerifiedSource(a,bridgeStatus)),
+    [allAccounts,bridgeStatus],
+  );
+  const recommendations = React.useMemo(() => computeRecommendations(
+    sortedAccounts.map(a => !isWeb && bridgeStatus?.agyVerifiedId !== a.id
+      ? {...a, pools:a.pools.filter(p=>p.category !== "antigravity")} : a),
+    data.settings, now), [sortedAccounts,isWeb,bridgeStatus?.agyVerifiedId,data.settings,now]);
+  const alerts = data.alerts.filter(alert => sortedAccounts.some(a => a.id === alert.accountId));
+  // Client selections are local to this device. They never switch a Google session.
+  const [marked, setMarked] = React.useState({ gemini: "", agy: "" });
+  const [savingClient, setSavingClient] = React.useState(false);
+  React.useEffect(() => {
+    try {
+      setMarked({ gemini: localStorage.getItem("qp.gemini") ?? "", agy: localStorage.getItem("qp.agy") ?? "" });
+    } catch { /* Temporary selections still work when local storage is disabled. */ }
+  }, []);
+  const clients = resolveClientAccounts(sortedAccounts, marked.gemini, isWeb
+    ? { agyBoundAccountId: marked.agy, agyBindingConfirmed: !!marked.agy }
+    : bridgeStatus ?? {});
+  const markClient = async (product: "gemini" | "agy", id: string) => {
+    setSavingClient(true);
+    try {
+      if (product === "agy" && !isWeb) {
+        if (id && bridgeStatus?.hasPendingAgySnapshot) {
+          await adapter.onBindPendingAgy?.(id);
+        } else {
+          await adapter.onSaveDesktopConfig?.({ agyBoundAccountId: id || null });
+        }
+        showToast("info", id ? "无邮箱的 Antigravity 上报将归入此账号" : "已取消指定，无邮箱时将询问归属");
+      } else {
+        setMarked(prev => ({ ...prev, [product]: id }));
+        localStorage.setItem("qp." + product, id);
+        showToast("info", id ? "仅在本机标记，客户端登录不变" : "已取消标记");
+      }
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "无法保存账号选择");
+    } finally {
+      setSavingClient(false);
+    }
+  };
+
   const orderedAccountIds = React.useMemo(
     () => sortedAccounts.map((a) => a.id),
     [sortedAccounts],
@@ -260,7 +321,7 @@ export function RadarTelemetryHud({
   const cloudSyncState = bridgeStatus?.cloudSyncState ?? "idle";
   const cloudSyncText = React.useMemo(() => {
     if (adapter.mode === "web") {
-      return `已同步 · ${formatSyncAgo(data.serverTime, now) ?? "刚刚"}`;
+      return `面板更新 · ${formatSyncAgo(data.serverTime, now) ?? "刚刚"}`;
     }
     switch (cloudSyncState) {
       case "syncing":
@@ -305,16 +366,49 @@ export function RadarTelemetryHud({
       {/* Top 2px Cyan Edge + 42px Pilot Ribbon + Collapsible Alert Chip */}
       <PilotRibbon
         accounts={sortedAccounts}
-        recommendations={data.recommendations}
-        alerts={data.alerts}
+        recommendations={recommendations}
+        alerts={alerts}
         adapter={adapter}
         bridgeStatus={bridgeStatus}
         isDark={isDark}
         settingsOpen={settingsOpen}
+        onAddAccount={() => setPanel("add")}
         onToggleSettings={() => setSettingsOpen((prev) => !prev)}
         onCopyEmail={(email, acc) => void handleCopyEmail(email, acc)}
         onNotify={showToast}
       />
+
+      {sortedAccounts.length > 0 && (
+        <div aria-label="各客户端账号" className="grid shrink-0 grid-cols-2 gap-2 border-b border-[var(--qp-border)] bg-[var(--qp-surface)] px-3 py-1.5">
+          {(["gemini", "agy"] as const).map(product => {
+            const agy = product === "agy";
+            const name = agy ? "Antigravity" : "Gemini";
+            const source = agy && !isWeb ? bridgeStatus?.agyVerifiedId === clients.agy ? "本机 CLI" : clients.agySource
+              : !agy && !marked.gemini && clients.gemini ? "最近网页" : "手选标记";
+            const current = sortedAccounts.find(a => a.id === clients[product]);
+            const email = current?.emailHint || current?.name;
+            const reported = source === "上报";
+            return <label key={product} className="min-w-0 text-[11px]">
+              <span className="flex items-center gap-1 font-semibold">
+                <span className={cn("h-1.5 w-1.5 rounded-full", agy ? "bg-violet-400" : "bg-cyan-500")}/>
+                {name}
+                <span className="truncate font-normal text-[var(--qp-text-muted)]">· {source}</span>
+              </span>
+              <select aria-label={name + " 客户端账号"} disabled={savingClient}
+                title={agy && !isWeb ? "带邮箱时按上报邮箱记录。手动指定仅用于无邮箱的上报。" : "默认显示最近使用的 Gemini 网页账号，可手动标记客户端，登录不变。"}
+                className={cn("w-full min-w-0 cursor-pointer truncate rounded-md border border-[var(--qp-border)] bg-[var(--qp-surface-2)] px-1 text-xs font-medium", isWeb ? "min-h-10" : "h-6")}
+                value={reported ? "reported" : clients[product]}
+                onChange={e => void markClient(product, e.target.value)}>
+                {reported && <option value="reported" disabled>{email}</option>}
+                <option value="">{agy && !isWeb ? (bridgeStatus?.hasPendingAgySnapshot ? "选择本次归属" : "不指定默认账号") : "标记正在使用的账号"}</option>
+                {sortedAccounts.map(a => (
+                  <option key={a.id} value={a.id}>{a.emailHint || a.name}</option>
+                ))}
+              </select>
+            </label>;
+          })}
+        </div>
+      )}
 
       {/* 30px Dimension Filter Bar */}
       <nav
@@ -372,8 +466,25 @@ export function RadarTelemetryHud({
         </div>
       </nav>
 
+      {bridgeStatus?.collectorBusy && !isWeb ? (
+        <div role="status" className="flex shrink-0 items-center justify-between gap-2 bg-[var(--qp-accent-soft)] px-3 py-1 text-xs">
+          <span>{bridgeStatus.refreshProgressLabel || "正在同步…"}</span>
+          {adapter.onCancelCollector && <button type="button" className="cursor-pointer px-1 py-1 font-medium" onClick={() => void adapter.onCancelCollector!().catch(err => showToast("error", err.message))}>取消</button>}
+        </div>
+      ) : collectorError && collectorError !== dismissedError ? (
+        <div role="alert" className="flex max-h-20 shrink-0 items-center justify-between gap-2 overflow-y-auto bg-amber-500/15 px-3 py-2 text-xs">
+          <span className="break-words">{collectorError}</span>
+          <button className="shrink-0 cursor-pointer" type="button" onClick={() => setDismissedError(collectorError)}>知道了</button>
+        </div>
+      ) : null}
+
+      {!isWeb && (filter === "agy" || filter === "all") && (bridgeStatus?.agyPolling || bridgeStatus?.agyPollError) && (
+        <div role="status" className="shrink-0 border-b border-[var(--qp-border)] bg-[var(--qp-surface)] px-3 py-1 text-[11px] text-[var(--qp-text-secondary)]">
+          {bridgeStatus.agyPolling ? "正在查询 Antigravity 当前登录账号…" : bridgeStatus.agyPollError}
+        </div>
+      )}
       {/* Account Telemetry Rows */}
-      <main className="flex-1 space-y-1.5 overflow-y-auto px-2.5 py-2">
+      <main className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2.5 py-2">
         {sortedAccounts.length === 0 ? (
           <div
             className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed px-4 py-8 text-center"
@@ -383,33 +494,26 @@ export function RadarTelemetryHud({
             }}
           >
             <p className="text-[13px] font-semibold text-[var(--qp-text)]">
-              尚未添加 Google 账号
+              暂无已认证的账号
             </p>
             <p className="max-w-[300px] text-[12px] text-[var(--qp-text-muted)]">
-              点击上方 + 登录 Google 账号即可自动采集 Gemini、AI Credits 与订阅账单
+              {isWeb ? "请通过扩展或桌面端完成认证同步，单独添加邮箱不会显示。" : "连接日常 Chrome 后即可自动识别账号和用量，无需填写余额。"}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {adapter.onConnectGoogle ? (
+              {adapter.onAddEmails ? (
                 <button
                   type="button"
-                  onClick={() =>
-                    void Promise.resolve(adapter.onConnectGoogle?.()).catch((err) =>
-                      showToast(
-                        "error",
-                        err instanceof Error ? err.message : "启动登录失败",
-                      ),
-                    )
-                  }
+                  onClick={() => setPanel("add")}
                   className={cn(
                     "inline-flex items-center gap-1.5 rounded-lg bg-[var(--qp-accent)] px-3 text-[12px] font-semibold text-slate-950 hover:opacity-90 cursor-pointer",
                     isWeb ? "min-h-[40px] sm:min-h-[30px]" : "h-[30px]",
                   )}
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span>登录添加 Google 账号</span>
+                  <span>添加 Google 账号</span>
                 </button>
               ) : null}
-              {adapter.onPullCloudNow ? (
+              {allAccounts.length === 0 && adapter.onPullCloudNow && bridgeStatus?.cloudSyncState !== "disabled" ? (
                 <button
                   type="button"
                   onClick={() =>
@@ -440,12 +544,13 @@ export function RadarTelemetryHud({
             <HudAccountRow
               key={account.id}
               account={account}
+              marked={filter === "gemini" ? clients.gemini === account.id : filter === "agy" ? clients.agy === account.id : false}
               now={now}
               filter={filter}
               isDark={isDark}
               adapter={adapter}
               bridgeStatus={bridgeStatus}
-              recommendations={data.recommendations}
+              recommendations={recommendations}
               selectedPoolId={
                 selectedDetail?.accountId === account.id
                   ? selectedDetail.poolId
@@ -453,6 +558,7 @@ export function RadarTelemetryHud({
               }
               orderedAccountIds={orderedAccountIds}
               accountIndex={index}
+              onManage={() => setPanel(account.id)}
               onSelectPool={handleSelectPool}
               onCloseDetail={() => setSelectedDetail(null)}
               onCopyEmail={(email, acc) => void handleCopyEmail(email, acc)}
@@ -577,13 +683,13 @@ export function RadarTelemetryHud({
               )}
             >
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-              <span className="truncate">绑定当前 AGY 号</span>
+              <span className="truncate">确认 Antigravity 归属</span>
             </button>
           ) : bridgeStatus?.agyHooksInstalled ? (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--qp-text-secondary)]">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
               <span className="truncate">
-                AGY Hook · {bridgeStatus.agyActiveEmail ?? "监听中"}
+                Antigravity · {bridgeStatus.agyActiveEmail ? "已收到上报" : "监听中"}
               </span>
             </span>
           ) : adapter.onInstallAgyHooks ? (
@@ -604,7 +710,7 @@ export function RadarTelemetryHud({
                 isWeb ? "min-h-[40px] sm:min-h-[24px]" : "h-[22px]",
               )}
             >
-              <span>开启 AGY 自动上报</span>
+              <span>开启 Antigravity 自动上报</span>
             </button>
           ) : (
             <span className="inline-flex min-w-0 items-center gap-1.5 text-[var(--qp-text-muted)]">
@@ -612,7 +718,7 @@ export function RadarTelemetryHud({
               <span className="truncate">
                 {bridgeStatus?.agyActiveEmail
                   ? `AGY · ${bridgeStatus.agyActiveEmail}`
-                  : "Radar Telemetry"}
+                  : `${sortedAccounts.length} 个账号`}
               </span>
             </span>
           )}
@@ -620,6 +726,10 @@ export function RadarTelemetryHud({
 
         {/* Right: Cloud sync status + desktop shortcut badge */}
         <div className="flex shrink-0 items-center gap-2 text-[var(--qp-text-muted)] tabular-nums">
+          {adapter.onOpenSource && <button type="button" onClick={() => setPanel("add")}
+            className="cursor-pointer font-medium text-[var(--qp-accent)]">
+            {bridgeStatus?.chromeConnected ? "Chrome 已连接" : "连接 Chrome"}
+          </button>}
           <span className="inline-flex items-center gap-1">
             {cloudSyncState === "offline" ? (
               <CloudOff className="h-3 w-3 text-rose-400" />
@@ -649,10 +759,19 @@ export function RadarTelemetryHud({
         </div>
       </footer>
 
+      {panel && <AccountPanel key={panel} accounts={allAccounts} onManage={setPanel}
+        account={allAccounts.find(a => a.id === panel)}
+        adapter={adapter} bridgeStatus={bridgeStatus}
+        onClose={message => {
+          setPanel(null);
+          if (message) showToast("info", message);
+        }}
+      />}
+
       {/* Settings Drawer Overlay */}
       <HudSettingsDrawer
         open={settingsOpen}
-        accounts={sortedAccounts}
+        accounts={allAccounts}
         settings={data.settings}
         theme={theme}
         isDark={isDark}

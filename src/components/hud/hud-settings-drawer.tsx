@@ -102,6 +102,8 @@ export function HudSettingsDrawer({
   );
 
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
+  const [replace, setReplace] = React.useState<"push" | "pull" | "import" | null>(null);
+  const importDraft = React.useRef("");
   const [confirmCleanup, setConfirmCleanup] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const wasOpenRef = React.useRef(false);
@@ -118,13 +120,15 @@ export function HudSettingsDrawer({
     setMaxConcurrency(String(bridgeStatus?.maxConcurrency ?? 3));
     setIncludeCloudBilling(Boolean(bridgeStatus?.includeCloudBilling));
     setTrayShowRemaining(bridgeStatus?.trayShowRemaining ?? true);
-    setSelectedAgyAccountId(bridgeStatus?.agyBoundAccountId ?? "");
+    setSelectedAgyAccountId(bridgeStatus?.agyBindingConfirmed ? bridgeStatus.agyBoundAccountId ?? "" : "");
     setCloudSyncUrl(bridgeStatus?.cloudSyncUrl ?? "");
     setCloudSyncApiKey(bridgeStatus?.cloudSyncApiKey ?? "");
     setDefaultResetAlertDays(String(settings.defaultResetAlertDays));
     setBillingAlertDays(String(settings.billingAlertDays));
     setExpiringSoonHours(String(settings.expiringSoonHours));
     setConfirmCleanup(false);
+    setReplace(null);
+    importDraft.current = "";
   }, [open, bridgeStatus, settings]);
 
   if (!open) return null;
@@ -173,9 +177,9 @@ export function HudSettingsDrawer({
           maxConcurrency: parsedConcurrency,
           includeCloudBilling,
           trayShowRemaining,
-          agyBoundAccountId: selectedAgyAccountId || null,
           cloudSyncUrl: cloudSyncUrl.trim(),
-          cloudSyncApiKey: cloudSyncApiKey.trim(),
+          ...(cloudSyncApiKey.trim() || !cloudSyncUrl.trim()
+            ? { cloudSyncApiKey: cloudSyncApiKey.trim() } : {}),
         }),
       "桌面与同步配置已保存",
     );
@@ -204,12 +208,8 @@ export function HudSettingsDrawer({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || !adapter.onImportBackup) return;
-    const raw = await file.text();
-    void runAction(
-      "import",
-      () => adapter.onImportBackup?.(raw),
-      "JSON 备份已导入",
-    );
+    importDraft.current = await file.text();
+    setReplace("import");
   };
 
   return (
@@ -219,6 +219,26 @@ export function HudSettingsDrawer({
       className="absolute inset-0 z-30 flex flex-col"
       style={{ backgroundColor: "var(--qp-bg)" }}
     >
+      {replace && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 p-4">
+          <div role="alertdialog" aria-label="确认替换数据" className="max-w-sm space-y-3 rounded-xl bg-[var(--qp-surface)] p-4 text-[13px]">
+            <strong>{replace === "push" ? "用本机数据覆盖云端？" : replace === "pull" ? "用云端数据覆盖本机？" : "用备份覆盖当前数据？"}</strong>
+            <p>{replace === "push" ? `将按本机 ${accounts.length} 个账号替换云端记录，云端独有的账号和额度将被删除。`
+              : "当前面板的账号和额度会被替换。请先确认已备份。"}</p>
+            <div className="flex justify-end gap-3">
+              <button type="button" disabled={!!busyAction} className={cn("cursor-pointer px-3", btnHeight)} onClick={() => setReplace(null)}>取消</button>
+              <button type="button" disabled={!!busyAction} className={cn("cursor-pointer rounded-lg bg-rose-700 px-3 text-white", btnHeight)}
+                onClick={() => void runAction(replace, async () => {
+                  if (replace === "push") await adapter.onPushCloudNow?.();
+                  else if (replace === "pull") await adapter.onPullCloudNow?.();
+                  else await adapter.onImportBackup?.(importDraft.current);
+                  importDraft.current = "";
+                  setReplace(null);
+                }, "已替换数据")}>确认覆盖</button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Drawer header */}
       <div
         className={cn(
@@ -564,7 +584,7 @@ export function HudSettingsDrawer({
                     borderColor: "var(--qp-border-strong)",
                   }}
                 >
-                  <option value="">未绑定默认 Stop 账号</option>
+                  <option value="">无邮箱时先确认归属</option>
                   {accounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.name}
@@ -574,9 +594,12 @@ export function HudSettingsDrawer({
                 </select>
                 <button
                   type="button"
-                  disabled={busyAction !== null || !selectedAgyAccountId}
+                  disabled={busyAction !== null}
                   onClick={() => {
-                    if (!selectedAgyAccountId) return;
+                    if (!selectedAgyAccountId) {
+                      void runAction("unbindAgy", () => adapter.onSaveDesktopConfig?.({ agyBoundAccountId: null }), "已取消指定");
+                      return;
+                    }
                     void runAction(
                       "bindAgy",
                       () =>
@@ -598,7 +621,7 @@ export function HudSettingsDrawer({
                   }}
                 >
                   <Check className="h-3 w-3" />
-                  <span>绑定当前号</span>
+                  <span>{selectedAgyAccountId ? "指定归属" : "取消指定"}</span>
                 </button>
               </div>
             ) : null}
@@ -649,7 +672,7 @@ export function HudSettingsDrawer({
                   type="password"
                   value={cloudSyncApiKey}
                   onChange={(e) => setCloudSyncApiKey(e.target.value)}
-                  placeholder="SYNC_API_KEY (X-API-Key)"
+                  placeholder={bridgeStatus?.cloudSyncApiKeySet ? "已保存 · 留空保留，更换地址需重新填写" : "SYNC_API_KEY (X-API-Key)"}
                   aria-label="云端同步密钥"
                   className={cn(
                     "w-full rounded-md border px-2 text-[12px] text-[var(--qp-text)]",
@@ -686,20 +709,14 @@ export function HudSettingsDrawer({
                 <button
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAction(
-                      "pushCloud",
-                      () => adapter.onPushCloudNow?.(),
-                      "已推送快照至云端",
-                    )
-                  }
+                  onClick={() => setReplace("push")}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md bg-[var(--qp-accent)] px-2.5 text-[11px] font-semibold text-slate-950 hover:opacity-90 cursor-pointer disabled:opacity-50",
                     btnHeight,
                   )}
                 >
                   <CloudUpload className="h-3 w-3" />
-                  <span>立即推云端</span>
+                  <span>用本机覆盖云端</span>
                 </button>
               ) : null}
 
@@ -707,13 +724,7 @@ export function HudSettingsDrawer({
                 <button
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={() =>
-                    void runAction(
-                      "pullCloud",
-                      () => adapter.onPullCloudNow?.(),
-                      "已从云端拉取最新状态",
-                    )
-                  }
+                  onClick={() => setReplace("pull")}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md border px-2.5 text-[11px] font-medium text-[var(--qp-text)] hover:border-[var(--qp-accent)] cursor-pointer disabled:opacity-50",
                     btnHeight,

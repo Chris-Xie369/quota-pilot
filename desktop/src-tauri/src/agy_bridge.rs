@@ -267,6 +267,9 @@ pub fn parse_statusline_payload(raw: &str) -> Result<AgyInboxPayload, String> {
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    if email.as_deref().is_some_and(|s| !crate::accounts::valid_email(s)) {
+        return Err("Antigravity 上报邮箱无效".into());
+    }
     let plan_tier = map_plan_tier(parsed.plan_tier.as_deref());
 
     let now = Utc::now();
@@ -350,6 +353,7 @@ struct AgyUsageGroup {
 
 #[derive(Debug, Deserialize)]
 struct AgyUsageData {
+    email: Option<String>,
     #[serde(default)]
     groups: Vec<AgyUsageGroup>,
 }
@@ -361,10 +365,15 @@ struct AgyUsageCommand {
 
 #[derive(Debug, Deserialize)]
 struct AgyUsageRoot {
+    email: Option<String>,
     command: Option<AgyUsageCommand>,
 }
 
 pub fn parse_agy_usage_json(raw: &str) -> Result<Vec<BatchPoolInput>, String> {
+    parse_agy_usage_report(raw).map(|(_, pools)| pools)
+}
+
+fn parse_agy_usage_report(raw: &str) -> Result<(Option<String>, Vec<BatchPoolInput>), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("empty agy usage output".to_string());
@@ -372,11 +381,17 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<Vec<BatchPoolInput>, String> {
 
     let parsed: AgyUsageRoot =
         serde_json::from_str(trimmed).map_err(|e| format!("invalid agy usage JSON: {}", e))?;
-    let groups = parsed
-        .command
-        .and_then(|c| c.data)
-        .map(|d| d.groups)
-        .unwrap_or_default();
+    let data = parsed.command.and_then(|c| c.data);
+    let mut email = None;
+    for raw_email in [parsed.email.as_ref(), data.as_ref().and_then(|d| d.email.as_ref())].into_iter().flatten() {
+        let value = raw_email.trim().to_ascii_lowercase();
+        if value.is_empty() { continue; }
+        if !crate::accounts::valid_email(&value) || email.as_ref().is_some_and(|prev| prev != &value) {
+            return Err("Antigravity 上报邮箱无效或不一致".into());
+        }
+        email = Some(value);
+    }
+    let groups = data.map(|d| d.groups).unwrap_or_default();
 
     let mut ordered: Vec<(usize, BatchPoolInput)> = Vec::new();
     for group in groups {
@@ -387,7 +402,7 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<Vec<BatchPoolInput>, String> {
             let Some(meta) = map_bucket_id_to_pool_meta(bucket_id) else {
                 continue;
             };
-            let fraction = bucket.remaining_fraction.unwrap_or(1.0);
+            let Some(fraction) = bucket.remaining_fraction else { continue; };
             let next_reset_at = normalize_reset_iso(bucket.reset_time.as_deref());
             let (pool, _) = build_agy_pool(meta, fraction, next_reset_at);
             ordered.push((meta.order, pool));
@@ -395,7 +410,36 @@ pub fn parse_agy_usage_json(raw: &str) -> Result<Vec<BatchPoolInput>, String> {
     }
 
     ordered.sort_by_key(|(order, _)| *order);
-    Ok(ordered.into_iter().map(|(_, p)| p).collect())
+    Ok((email, ordered.into_iter().map(|(_, p)| p).collect()))
+}
+
+pub(crate) fn verified_poll(before:&str,usage:&str,credits:Option<&str>,after:&str)->Result<AgyInboxPayload,String>{
+    fn identity(s:&str)->Option<String>{
+        let email=s.trim().strip_prefix("Signed in as ")?.split_whitespace().next()?.to_ascii_lowercase();
+        crate::accounts::valid_email(&email).then_some(email)
+    }
+    let email=identity(before).ok_or("无法确认 Antigravity 登录邮箱")?;
+    let (reported,mut pools)=parse_agy_usage_report(usage)?;
+    if identity(after).as_ref()!=Some(&email) || reported.as_ref().is_some_and(|s|s!=&email) {
+        return Err("查询期间 Antigravity 账号发生变化，未写入".into());
+    }
+    if pools.is_empty(){return Err("Antigravity 未返回有效额度".into());}
+    if let Some(data)=credits.and_then(|s|serde_json::from_str::<Value>(s).ok()) {
+        if data["command"]["name"]=="credits" && data["status"]=="SUCCESS" {
+            if let Some(n)=data["command"]["data"]["remaining_credits"].as_f64().filter(|v|*v>=0.0){
+                let pool=serde_json::from_value(json!({
+                    "poolKey":"ag_ai_credits","name":"Antigravity 积分","mode":"numeric",
+                    "category":"credits","layer":"optional","remainingValue":n,"unit":"Credits",
+                    "resetType":"manual","quickStep":1
+                })).map_err(|_|"积分格式无效")?;
+                pools.push(pool);
+            }
+        }
+    }
+    Ok(AgyInboxPayload{
+        email:Some(email),plan_tier:None,summary:build_summary_from_pools(&pools),
+        captured_at:Utc::now().to_rfc3339(),pools,source:Some("agy_cli".into()),
+    })
 }
 
 pub fn resolve_inbox_path(data_dir: &Path) -> PathBuf {
@@ -582,7 +626,7 @@ pub fn run_cli_report_stop() -> Result<()> {
         return Ok(());
     }
 
-    let Ok(pools) = parse_agy_usage_json(&stdout_str) else {
+    let Ok((email, pools)) = parse_agy_usage_report(&stdout_str) else {
         return Ok(());
     };
     if pools.is_empty() {
@@ -590,7 +634,7 @@ pub fn run_cli_report_stop() -> Result<()> {
     }
 
     let payload = AgyInboxPayload {
-        email: None,
+        email,
         plan_tier: None,
         summary: build_summary_from_pools(&pools),
         captured_at: Utc::now().to_rfc3339(),
@@ -621,35 +665,16 @@ pub fn maybe_handle_cli_flag() -> bool {
     false
 }
 
-pub(crate) fn account_identity_email(acc: &LocalAccount) -> Option<String> {
-    acc.email_hint
-        .as_deref()
-        .map(|e| e.trim().to_ascii_lowercase())
-        .filter(|e| !e.is_empty())
-        .or_else(|| {
-            acc.account_key
-                .as_deref()
-                .map(|k| k.trim().to_ascii_lowercase())
-                .filter(|k| !k.is_empty() && !k.starts_with("account:"))
-        })
-}
-
 fn find_account_by_email<'a>(state: &'a LocalState, email: &str) -> Option<&'a LocalAccount> {
     state.accounts.iter().find(|a| {
-        a.account_key
-            .as_deref()
-            .map(|k| k.trim().eq_ignore_ascii_case(email))
-            .unwrap_or(false)
-            || a.email_hint
-                .as_deref()
-                .map(|e| e.trim().eq_ignore_ascii_case(email))
-                .unwrap_or(false)
+        a.account_key.as_deref().filter(|k| k.contains('@')).or(a.email_hint.as_deref())
+            .is_some_and(|k| k.trim().eq_ignore_ascii_case(email))
     })
 }
 
 /// Route an incoming `AgyInboxPayload` into `state` & `config` while strictly preventing cross-account mixup:
 /// - With `email` (`statusLine`): creates/updates ONLY the exact matching account and binds `active_agy_email` + `agy_bound_account_id`.
-/// - Without `email` (`stop_hook`): updates ONLY `config.agy_bound_account_id` if valid, otherwise stores `state.pending_agy_snapshot` without modifying any account's pools.
+/// - Reports without email require an explicit user binding. Otherwise keep them pending.
 pub fn ingest_inbox_into_state(
     state: &mut LocalState,
     config: &mut LocalConfig,
@@ -669,20 +694,9 @@ pub fn ingest_inbox_into_state(
     if let Some(email) = normalized_email {
         let existing = find_account_by_email(state, &email).cloned();
         let existing_id = existing.as_ref().map(|a| a.id.clone());
-        let preserve_status = existing
-            .as_ref()
-            .filter(|_| inbox.pools.is_empty())
-            .map(|a| a.sync_status.clone())
-            .unwrap_or_else(|| "synced".to_string());
-
         let batch = BatchSyncInput {
             account_key: email.clone(),
-            source: Some(
-                inbox
-                    .source
-                    .clone()
-                    .unwrap_or_else(|| "statusline".to_string()),
-            ),
+            source: Some("statusline".to_string()),
             account: Some(BatchAccountMetaInput {
                 default_name: Some(
                     email
@@ -693,16 +707,20 @@ pub fn ingest_inbox_into_state(
                         .to_string(),
                 ),
                 email_hint: Some(email.clone()),
-                plan_tier: inbox.plan_tier.clone(),
+                plan_tier: inbox.plan_tier.clone().filter(|_| existing.as_ref().is_none_or(|a| a.plan_tier == "Custom")),
                 ..Default::default()
             }),
-            sync_status: Some(preserve_status),
+            sync_status: None,
             sync_error: None,
             pools: inbox.pools.clone(),
         };
 
         if let Ok(updated) = apply_batch_sync_to_state(state, batch, existing_id.as_deref(), now) {
             state.active_agy_email = Some(email.clone());
+            state.agy_verified_id = Some(updated.id.clone());
+            if prev_bound.as_ref() != Some(&updated.id) {
+                config.agy_binding_confirmed = false;
+            }
             config.agy_bound_account_id = Some(updated.id.clone());
             if !inbox.pools.is_empty() {
                 state.pending_agy_snapshot = None;
@@ -728,7 +746,7 @@ pub fn ingest_inbox_into_state(
     }
 
     // No email in payload (e.g. Stop hook `agy usage --json`): only write if bound to an existing account
-    if let Some(bound_id) = config.agy_bound_account_id.clone() {
+    if let Some(bound_id) = config.agy_bound_account_id.clone().filter(|_| config.agy_binding_confirmed) {
         if let Some(bound_acc) = state.accounts.iter().find(|a| a.id == bound_id).cloned() {
             if inbox.pools.is_empty() {
                 return IngestOutcome {
@@ -748,12 +766,7 @@ pub fn ingest_inbox_into_state(
 
             let batch = BatchSyncInput {
                 account_key: key,
-                source: Some(
-                    inbox
-                        .source
-                        .clone()
-                        .unwrap_or_else(|| "stop_hook".to_string()),
-                ),
+                source: Some("stop_hook".to_string()),
                 account: None,
                 sync_status: Some("synced".to_string()),
                 sync_error: None,
@@ -774,6 +787,7 @@ pub fn ingest_inbox_into_state(
         } else {
             // Bound account no longer exists; clear stale binding so it falls back cleanly
             config.agy_bound_account_id = None;
+            config.agy_binding_confirmed = false;
         }
     }
 
@@ -1383,11 +1397,12 @@ pub fn bind_pending_agy_account(
         };
 
         store.config.agy_bound_account_id = Some(target_id.clone());
+        store.config.agy_binding_confirmed = true;
         store
             .save_config_atomic()
             .map_err(|e| format!("保存 AGY 绑定配置失败: {}", e))?;
 
-        store.state.active_agy_email = account_identity_email(&target_acc);
+        store.state.active_agy_email = None;
 
         if let Some(pending) = store.state.pending_agy_snapshot.take() {
             if !pending.pools.is_empty() {
@@ -1399,11 +1414,7 @@ pub fn bind_pending_agy_account(
 
                 let batch = BatchSyncInput {
                     account_key: key,
-                    source: Some(
-                        pending
-                            .source
-                            .unwrap_or_else(|| "stop_hook".to_string()),
-                    ),
+                    source: Some("stop_hook".to_string()),
                     account: None,
                     sync_status: Some("synced".to_string()),
                     sync_error: None,
@@ -1514,6 +1525,8 @@ mod tests {
             plan_tier: "AI Pro".to_string(),
             ecosystem_tags: vec![],
             billing_day: None,
+            renewal_date: None,
+            expiry_date: None,
             monthly_cost: None,
             currency: Some("USD".to_string()),
             billing_provider: None,
@@ -1811,6 +1824,54 @@ mod tests {
     }
 
     #[test]
+    fn stop_report_preserves_its_own_identity_and_skips_missing_values() {
+        let (email, pools) = parse_agy_usage_report(r#"{"command":{"data":{"email":"B@X.org","groups":[
+            {"buckets":[{"id":"gemini-5h"},{"id":"gemini-weekly","remaining_fraction":0.0}]}]}}}"#).unwrap();
+        assert_eq!(email.as_deref(), Some("b@x.org"));
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].percentage, Some(0.0));
+        assert!(parse_agy_usage_report(r#"{"email":"a@x.org","command":{"data":{"email":"b@x.org"}}}"#).is_err());
+    }
+
+    #[test]
+    fn poll_identifies_cli_account_without_trusting_a_manual_binding() {
+        let raw=r#"{"command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.72}]}]}}}"#;
+        let status="Signed in as User@example.org (Google OAuth).";
+        let credit=r#"{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":0}}}"#;
+        let report=verified_poll(status,raw,Some(credit),status).unwrap();
+        assert_eq!(report.email.as_deref(),Some("user@example.org"));
+        assert_eq!(report.pools[0].percentage,Some(72.0));
+        assert_eq!(report.pools[1].remaining_value,Some(0.0));
+        assert!(verified_poll(status,raw,None,"Signed in as other@example.org (Google OAuth).").is_err());
+        assert!(verified_poll("Signed out",raw,None,"Signed out").is_err());
+        assert!(verified_poll(status,&raw.replacen("{",r#"{"email":"wrong@example.org","#,1),None,status).is_err());
+        assert_eq!(verified_poll(status,raw,Some("{}"),status).unwrap().pools.len(),1);
+    }
+
+    #[test]
+    fn agy_updates_only_its_own_quota_and_never_repairs_a_google_login() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 1, 0, 0).unwrap();
+        let mut state = LocalState::default();
+        let mut config = LocalConfig::default();
+        let google = sample_account("a", "a@example.org", 98.0);
+        let mut ag = sample_account("b", "b@example.org", 45.0);
+        ag.sync_status = "needs_login".into();
+        ag.last_sync_error = Some("Google login expired".into());
+        ag.last_synced_at = None;
+        state.accounts = vec![google.clone(), ag];
+        let report = parse_statusline_payload(&json!({
+            "email": "b@example.org",
+            "quota": {"gemini-5h":{"remaining_fraction": 0.23}}
+        }).to_string()).unwrap();
+        ingest_inbox_into_state(&mut state, &mut config, &report, now);
+        assert_eq!(state.accounts[0], google);
+        assert_eq!(state.accounts[1].pools[0].percentage, Some(23.0));
+        assert_eq!(state.accounts[1].sync_status, "needs_login");
+        assert_eq!(state.accounts[1].last_sync_error.as_deref(), Some("Google login expired"));
+        assert_eq!(state.accounts[1].last_synced_at, None);
+    }
+
+    #[test]
     fn test_anti_mixup_routing() {
         let now = Utc.with_ymd_and_hms(2026, 12, 12, 1, 0, 0).unwrap();
         let mut state = LocalState::default();
@@ -1893,7 +1954,7 @@ mod tests {
             .unwrap();
         assert_eq!(alpha_acc.pools[0].percentage, Some(50.0));
 
-        // 3. stop_hook without email now routes ONLY to agy_bound_account_id (dev@gmail.com), never touching acc-alpha
+        // 3. A previous report alone does not prove the identity of a new email-less report.
         let stop_inbox_2 = AgyInboxPayload {
             email: None,
             plan_tier: None,
@@ -1913,6 +1974,10 @@ mod tests {
             source: Some("stop_hook".to_string()),
         };
 
+        let pending = ingest_inbox_into_state(&mut state, &mut config, &stop_inbox_2, now);
+        assert!(pending.pending_stored);
+        assert_eq!(state.accounts[1].pools[0].percentage, Some(86.0));
+        config.agy_binding_confirmed = true;
         let out3 = ingest_inbox_into_state(&mut state, &mut config, &stop_inbox_2, now);
         assert!(!out3.pending_stored);
         assert_eq!(

@@ -101,7 +101,7 @@ export function parseGoogleFlowSnapshot(snapshot, now = new Date()) {
     unit: "Credits",
     quickStep: 50,
     quickStepSecondary: 100,
-    resetType: "monthly_day",
+    resetType: resetDayOfMonth === null ? "manual" : "monthly_day",
     windowHours: 720,
     windowLabel: "月度",
   };

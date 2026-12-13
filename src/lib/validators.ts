@@ -57,6 +57,8 @@ export const createAccountSchema = z.object({
   planTier: planTierSchema.default("AI Pro"),
   ecosystemTags: z.array(z.string().trim().min(1).max(24)).max(8).default([]),
   billingDay: z.number().int().min(1).max(31).nullish(),
+  renewalDate: z.string().date().nullish(),
+  expiryDate: z.string().date().nullish(),
   monthlyCost: z.number().min(0).max(100_000).nullish(),
   currency: z.enum(["USD", "CNY"]).nullish().default("USD"),
   applyTemplate: z.boolean().default(true),
@@ -66,8 +68,8 @@ export const createAccountSchema = z.object({
 
 export const updateAccountSchema = z.object({
   name: z.string().trim().min(1, "账号别名不能为空").max(60).optional(),
-  emailHint: optionalTrimmedString,
-  chromeProfile: optionalTrimmedString,
+  emailHint: optionalPreserveUndefinedTrimmedString,
+  chromeProfile: optionalPreserveUndefinedTrimmedString,
   colorTag: z
     .string()
     .trim()
@@ -76,6 +78,8 @@ export const updateAccountSchema = z.object({
   planTier: planTierSchema.optional(),
   ecosystemTags: z.array(z.string().trim().min(1).max(24)).max(8).optional(),
   billingDay: z.number().int().min(1).max(31).nullish(),
+  renewalDate: z.string().date().nullish(),
+  expiryDate: z.string().date().nullish(),
   monthlyCost: z.number().min(0).max(100_000).nullish(),
   currency: z.enum(["USD", "CNY"]).nullish(),
   enabledOptionalPoolKeys: z.array(z.string().trim().min(1).max(60)).optional(),
@@ -98,6 +102,7 @@ export const createPoolSchema = z.object({
   mode: poolModeSchema,
   status: quotaStatusSchema.optional().default("full"),
   percentage: z.number().min(0).max(100).optional(),
+  nextResetAt: z.string().datetime({ offset: true }).nullable().optional(),
   remainingValue: z.number().min(0).max(10_000_000).nullish(),
   totalValue: z.number().min(0).max(10_000_000).nullish(),
   unit: z.string().trim().max(20).nullish(),
@@ -193,6 +198,8 @@ const backupAccountSchema = z.object({
   planTier: planTierSchema,
   ecosystemTags: z.array(z.string().trim().min(1).max(24)).max(8).default([]),
   billingDay: z.number().int().min(1).max(31).nullable().optional(),
+  renewalDate: z.string().date().nullish(),
+  expiryDate: z.string().date().nullish(),
   monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
   currency: z.enum(["USD", "CNY"]).nullable().optional(),
   billingProvider: optionalPreserveUndefinedTrimmedString,
@@ -276,13 +283,15 @@ export const syncQuotaBatchSchema = z.object({
   account: z
     .object({
       defaultName: z.string().trim().min(1).max(60).optional(),
-      emailHint: optionalTrimmedString,
-      chromeProfile: optionalTrimmedString,
+      emailHint: optionalPreserveUndefinedTrimmedString,
+      chromeProfile: optionalPreserveUndefinedTrimmedString,
       planTier: planTierSchema.optional(),
       billingProvider: optionalPreserveUndefinedTrimmedString,
       monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
       currency: z.enum(["USD", "CNY"]).nullable().optional(),
       billingDay: z.number().int().min(1).max(31).nullable().optional(),
+      renewalDate: z.string().date().nullish(),
+      expiryDate: z.string().date().nullish(),
     })
     .optional(),
   syncStatus: accountSyncStatusSchema.optional().default("synced"),
@@ -320,6 +329,8 @@ export const syncSnapshotAccountSchema = z.object({
   monthlyCost: z.number().min(0).max(100_000).nullable().optional(),
   currency: z.enum(["USD", "CNY"]).nullable().optional(),
   billingDay: z.number().int().min(1).max(31).nullable().optional(),
+  renewalDate: z.string().date().nullish(),
+  expiryDate: z.string().date().nullish(),
   billingAlertDismissedCycle: z.string().max(16).nullable().optional(),
   lastSyncedAt: z.string().datetime({ offset: true }).nullable().optional(),
   syncStatus: accountSyncStatusSchema.optional().default("synced"),

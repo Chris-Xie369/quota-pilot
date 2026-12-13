@@ -1,4 +1,7 @@
 export type CollectorSource =
+  | "developer"
+  | "colab"
+  | "ai_studio"
   | "google_ai_credits"
   | "google_flow"
   | "google_one"
@@ -48,6 +51,8 @@ export interface ParsedSourceResult {
     monthlyCost?: number;
     currency?: "USD" | "CNY";
     billingDay?: number;
+    renewalDate?: string;
+    expiryDate?: string;
     billingProvider?: string;
   };
   pools: ParsedPoolPayload[];
@@ -99,6 +104,7 @@ export function parseCloudBillingSnapshot(
   snapshot: PageSnapshot,
   now?: Date,
 ): Omit<ParsedSourceResult, "blocked">;
+export function buildDesktopTransfer(snapshot: PageSnapshot): string;
 export function parsePageSnapshot(
   snapshot: PageSnapshot,
   now?: Date,

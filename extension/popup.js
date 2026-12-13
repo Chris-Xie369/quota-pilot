@@ -1,8 +1,51 @@
 import { SOURCE_META } from "./parsers/index.js";
 
-const SOURCE_ORDER = ["google_flow", "google_one", "gemini_web", "cloud_billing"];
+import { paymentPermission } from "./prepay-frame.js";
+
+const prepay = document.getElementById("prepay");
+let prepayEnabled = false;
+async function showPrepay() {
+  prepayEnabled = !!(await chrome.storage.local.get("qpPrepay")).qpPrepay && await chrome.permissions.contains(paymentPermission);
+  prepay.textContent = prepayEnabled ? "关闭 API 预付余额读取" : "可选 · 读取 API 预付余额";
+}
+prepay.onclick = async () => {
+  try {
+    if (prepayEnabled) {
+      await chrome.storage.local.set({qpPrepay:false});
+      await chrome.permissions.remove(paymentPermission);
+    } else if (await chrome.permissions.request(paymentPermission)) {
+      await chrome.storage.local.set({qpPrepay:true});
+      if (connected) await desktopAction("refresh");
+    }
+    await showPrepay();
+  } catch { desktopStatus.textContent = "无法更新可选授权，请检查 Chrome 扩展权限"; }
+};
+void showPrepay();
+
+const connect = document.getElementById("connectDesktop");
+const refresh = document.getElementById("refreshDesktop");
+const desktopStatus = document.getElementById("desktopStatus");
+let connected = false;
+async function desktopAction(action) {
+  connect.disabled = refresh.disabled = true;
+  const result = await sendMsg({type:"QP_DESKTOP", action});
+  if (result.ok) connected = result.enabled;
+  desktopStatus.textContent = result.error || result.message;
+  connect.textContent = connected ? "暂停自动同步" : "启用自动同步";
+  connect.disabled = false;
+  refresh.disabled = !connected;
+}
+connect.onclick = () => desktopAction(connected ? "disable" : "enable");
+refresh.onclick = () => desktopAction("refresh");
+chrome.storage.onChanged.addListener(changes => {
+  if (changes.qpDesktopMessage) desktopStatus.textContent = changes.qpDesktopMessage.newValue;
+});
+void desktopAction("status");
+
+const SOURCE_ORDER = ["google_ai_credits", "google_flow", "google_one", "gemini_web", "cloud_billing"];
 
 const els = {
+  copyDesktopBtn: document.getElementById("copyDesktopBtn"),
   overallStatusText: document.getElementById("overallStatusText"),
   overallPill: document.getElementById("overallPill"),
   openDashboardBtn: document.getElementById("openDashboardBtn"),
@@ -19,6 +62,7 @@ const els = {
   chromeProfileInput: document.getElementById("chromeProfileInput"),
   testConnBtn: document.getElementById("testConnBtn"),
   saveConfigBtn: document.getElementById("saveConfigBtn"),
+  srcAiCredits: document.getElementById("srcAiCredits"),
   srcGoogleFlow: document.getElementById("srcGoogleFlow"),
   srcGoogleOne: document.getElementById("srcGoogleOne"),
   srcGeminiWeb: document.getElementById("srcGeminiWeb"),
@@ -70,6 +114,7 @@ function collectFormConfig() {
     accountKey: els.accountKeyInput.value.trim().toLowerCase(),
     chromeProfile: els.chromeProfileInput.value.trim(),
     enabledSources: {
+      google_ai_credits: els.srcAiCredits.checked,
       google_flow: els.srcGoogleFlow.checked,
       google_one: els.srcGoogleOne.checked,
       gemini_web: els.srcGeminiWeb.checked,
@@ -104,7 +149,7 @@ function renderStatus(state, activeSource) {
     els.syncCurrentBtn.textContent = "↻ 同步当前页";
   }
 
-  // Render 4 sources
+  // Render enabled and available sources
   els.sourceList.replaceChildren();
   for (const key of SOURCE_ORDER) {
     const meta = SOURCE_META[key];
@@ -166,6 +211,7 @@ async function hydrate() {
   els.accountKeyInput.value = config.accountKey || "";
   els.chromeProfileInput.value = config.chromeProfile || "";
 
+  els.srcAiCredits.checked = Boolean(config.enabledSources?.google_ai_credits);
   els.srcGoogleFlow.checked = Boolean(config.enabledSources?.google_flow);
   els.srcGoogleOne.checked = Boolean(config.enabledSources?.google_one);
   els.srcGeminiWeb.checked = Boolean(config.enabledSources?.gemini_web);
@@ -180,6 +226,7 @@ async function hydrate() {
 async function setBusy(busy) {
   els.syncCurrentBtn.disabled = busy;
   els.syncAllBtn.disabled = busy;
+  els.copyDesktopBtn.disabled = busy;
   els.testConnBtn.disabled = busy;
   els.saveConfigBtn.disabled = busy;
 }
@@ -230,6 +277,21 @@ els.testConnBtn.addEventListener("click", async () => {
     } else {
       showFeedback("error", `连接失败：${res.error}`);
     }
+  } finally {
+    await setBusy(false);
+  }
+});
+
+els.copyDesktopBtn.addEventListener("click", async () => {
+  clearFeedback();
+  await setBusy(true);
+  try {
+    const result = await sendMsg({ type: "QP_COPY_FOR_DESKTOP" });
+    if (!result.ok) return showFeedback("error", result.error);
+    await navigator.clipboard.writeText(result.transfer);
+    showFeedback("ok", "已复制邮箱和本页权益。请在桌面端点 +，粘贴并确认。");
+  } catch {
+    showFeedback("error", "复制失败，请允许扩展写入剪贴板后重试");
   } finally {
     await setBusy(false);
   }
