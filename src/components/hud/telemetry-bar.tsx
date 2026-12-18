@@ -16,6 +16,8 @@ interface TelemetryBarProps {
   highlight?: "recommended" | "expiring" | null;
   accountLive?: boolean;
   onSelect: (pool: QuotaPoolDto) => void;
+  onQuickToggle?: (pool: QuotaPoolDto) => void;
+  quickToggleBusy?: boolean;
 }
 
 const COMPACT_POOL_LABELS: Record<string, string> = {
@@ -53,6 +55,8 @@ export function TelemetryBar({
   highlight = null,
   accountLive = true,
   onSelect,
+  onQuickToggle,
+  quickToggleBusy = false,
 }: TelemetryBarProps) {
   const pace = computePaceInfo(pool, now);
   const compactCountdown = formatCompactCountdown(pool.nextResetAt, now);
@@ -95,98 +99,121 @@ export function TelemetryBar({
           ? "已复位"
           : "—";
 
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(pool)}
-      aria-expanded={selected}
-      title={`${pool.name} · ${pace.tooltip} · 点击展开遥测详情与校准`}
-      className={cn(
-        "group flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 text-left transition-colors cursor-pointer",
-        isWeb ? "min-h-[40px] sm:min-h-[26px]" : "min-h-[24px]",
-        selected
-          ? "bg-[var(--qp-surface-2)] ring-1 ring-[var(--qp-accent)]/50"
-          : "hover:bg-[var(--qp-surface-2)]/70",
-      )}
-    >
-      {/* Left compact pool label */}
-      <div
-        className={cn(
-          "flex shrink-0 items-center gap-1",
-          isWeb ? "w-[82px] sm:w-[92px]" : "w-[78px]",
-        )}
-      >
-        <span className="truncate text-[12px] font-medium text-[var(--qp-text-secondary)]">
-          {resolveCompactPoolLabel(pool)}
-        </span>
-        {highlight === "expiring" ? (
-          <Flame
-            className="h-3 w-3 shrink-0 text-amber-400"
-            aria-label="临期优先消耗"
-          />
-        ) : highlight === "recommended" ? (
-          <Sparkles
-            className="h-3 w-3 shrink-0 text-[var(--qp-accent)]"
-            aria-label="当前推荐"
-          />
-        ) : null}
-      </div>
+  const canQuickToggle = Boolean(onQuickToggle && pool.mode === "status");
+  const isLimited = pool.status === "limited";
 
-      {/* Center 6px slim telemetry bar + overburn segment + 2px Pace Tick */}
-      <div
+  return (
+    <div className="group/row flex min-w-0 items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => onSelect(pool)}
+        aria-expanded={selected}
+        title={`${pool.name} · ${pace.tooltip} · 点击展开遥测详情与校准`}
         className={cn(
-          "relative h-[6px] min-w-[16px] flex-1 overflow-visible rounded-full",
-          isSnapshot && "opacity-60",
+          "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left transition-colors cursor-pointer",
+          isWeb ? "min-h-[42px] sm:min-h-[34px]" : "min-h-[34px]",
+          selected
+            ? "bg-[var(--qp-surface-2)] ring-1 ring-[var(--qp-accent)]/50"
+            : "hover:bg-[var(--qp-surface-2)]/75",
         )}
-        style={{ backgroundColor: "var(--qp-track)" }}
       >
+        {/* Left compact pool label */}
         <div
           className={cn(
-            "h-full rounded-full transition-[width] duration-300",
-            fillColorClass,
-          )}
-          style={{ width: `${pace.remainingPct}%` }}
-        />
-
-        {pace.state === "overburning" && pace.expectedRemainingPct !== null ? (
-          <div
-            className="pointer-events-none absolute top-0 bottom-0 rounded-r-full bg-rose-500/55"
-            style={{
-              left: `${pace.remainingPct}%`,
-              width: `${Math.max(0, pace.expectedRemainingPct - pace.remainingPct)}%`,
-            }}
-          />
-        ) : null}
-
-        {pace.expectedRemainingPct !== null &&
-        pace.expectedRemainingPct > 0 &&
-        pace.expectedRemainingPct < 100 ? (
-          <div
-            className="pointer-events-none absolute -top-[2px] -bottom-[2px] w-[2px] rounded-full shadow-xs"
-            style={{
-              left: `calc(${pace.expectedRemainingPct}% - 1px)`,
-              backgroundColor: "var(--qp-tick)",
-            }}
-          />
-        ) : null}
-      </div>
-
-      {/* Right percentage + compact reset/snapshot indicator */}
-      <div className="flex shrink-0 items-center justify-end gap-1.5 tabular-nums">
-        <span className={cn("w-[34px] text-right text-[12px] font-semibold", pctTextClass)}>
-          {pace.remainingPct}%
-        </span>
-        <span
-          className={cn(
-            "min-w-[50px] whitespace-nowrap text-right text-[11px]",
-            isSnapshot || (!compactCountdown && pool.lastUpdatedBy !== "auto_reset")
-              ? "text-[var(--qp-text-muted)]"
-              : "text-[var(--qp-text-secondary)]",
+            "flex shrink-0 items-center gap-1",
+            isWeb ? "w-[86px] sm:w-[94px]" : "w-[82px]",
           )}
         >
-          {rightStatusText}
-        </span>
-      </div>
-    </button>
+          <span className="truncate text-[12px] font-medium text-[var(--qp-text-secondary)]">
+            {resolveCompactPoolLabel(pool)}
+          </span>
+          {highlight === "expiring" ? (
+            <Flame
+              className="h-3 w-3 shrink-0 text-amber-400"
+              aria-label="临期优先消耗"
+            />
+          ) : highlight === "recommended" ? (
+            <Sparkles
+              className="h-3 w-3 shrink-0 text-[var(--qp-accent)]"
+              aria-label="当前推荐"
+            />
+          ) : null}
+        </div>
+
+        {/* Center 8px slim telemetry bar + overburn segment + 2px Pace Tick */}
+        <div
+          className={cn(
+            "relative h-[8px] min-w-[20px] flex-1 overflow-visible rounded-full",
+            isSnapshot && "opacity-65",
+          )}
+          style={{ backgroundColor: "var(--qp-track)" }}
+        >
+          <div
+            className={cn(
+              "h-full rounded-full transition-[width] duration-300",
+              fillColorClass,
+            )}
+            style={{ width: `${pace.remainingPct}%` }}
+          />
+
+          {pace.state === "overburning" && pace.expectedRemainingPct !== null ? (
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 rounded-r-full bg-rose-500/55"
+              style={{
+                left: `${pace.remainingPct}%`,
+                width: `${Math.max(0, pace.expectedRemainingPct - pace.remainingPct)}%`,
+              }}
+            />
+          ) : null}
+
+          {pace.expectedRemainingPct !== null &&
+          pace.expectedRemainingPct > 0 &&
+          pace.expectedRemainingPct < 100 ? (
+            <div
+              className="pointer-events-none absolute -top-[2px] -bottom-[2px] w-[2px] rounded-full shadow-xs"
+              style={{
+                left: `calc(${pace.expectedRemainingPct}% - 1px)`,
+                backgroundColor: "var(--qp-tick)",
+              }}
+            />
+          ) : null}
+        </div>
+
+        {/* Right percentage + compact reset/snapshot indicator */}
+        <div className="flex shrink-0 items-center justify-end gap-1.5 tabular-nums">
+          <span className={cn("w-[38px] text-right text-[13px] font-semibold", pctTextClass)}>
+            {pace.remainingPct}%
+          </span>
+          <span
+            className={cn(
+              "min-w-[52px] whitespace-nowrap text-right text-[11px]",
+              isSnapshot || (!compactCountdown && pool.lastUpdatedBy !== "auto_reset")
+                ? "text-[var(--qp-text-muted)]"
+                : "text-[var(--qp-text-secondary)]",
+            )}
+          >
+            {rightStatusText}
+          </span>
+        </div>
+      </button>
+
+      {canQuickToggle ? (
+        <button
+          type="button"
+          disabled={quickToggleBusy}
+          title={isLimited ? "标记为满额" : "标记为已用尽"}
+          aria-label={pool.name + (isLimited ? " 恢复满额" : " 标记用尽")}
+          onClick={() => onQuickToggle?.(pool)}
+          className={cn(
+            "shrink-0 cursor-pointer rounded-md border border-[var(--qp-border)] bg-[var(--qp-surface-2)] px-2 text-[11px] font-medium text-[var(--qp-text-secondary)] transition-opacity hover:border-[var(--qp-accent)] hover:text-[var(--qp-accent)] disabled:opacity-40",
+            isWeb
+              ? "min-h-[40px] sm:min-h-[26px] opacity-100 sm:opacity-0 sm:group-hover/row:opacity-100 sm:focus-visible:opacity-100"
+              : "h-[26px] opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
+          )}
+        >
+          {isLimited ? "恢复" : "用尽"}
+        </button>
+      ) : null}
+    </div>
   );
 }

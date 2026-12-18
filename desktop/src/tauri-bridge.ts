@@ -1,7 +1,9 @@
 import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AccountRenamePatch,
+  ChromeProfileOption,
   ManualPoolInput,
   DesktopBridgeStatus,
   DesktopConfigPatch,
@@ -20,6 +22,9 @@ export interface DesktopConfig {
   includeCloudBilling: boolean;
   trayShowRemaining: boolean;
   agyBoundAccountId: string | null;
+  selectedAccountId?: string | null;
+  agyLoginNoBrowser?: boolean;
+  chromeProfileBindings?: Record<string, string>;
   cloudSyncUrl: string;
   cloudSyncApiKey: string;
   cloudSyncApiKeySet?: boolean;
@@ -263,6 +268,56 @@ export async function hidePopover(): Promise<void> {
   await invokeTauri<void>("hide_popover");
 }
 
+export async function minimizeDesktopWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeTauri<void>("minimize_window");
+}
+
+export async function triggerAgyLogin(
+  targetEmail?: string | null,
+  accountId?: string | null,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeTauri<void>("trigger_agy_login", {
+    accountId: accountId ?? null,
+    targetEmail: targetEmail ?? null,
+  });
+}
+
+export async function submitAgyLoginCode(code: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeTauri<void>("submit_agy_login_code", { code });
+}
+
+export async function cancelAgyLogin(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeTauri<void>("cancel_agy_login");
+}
+
+export async function listChromeProfiles(): Promise<ChromeProfileOption[]> {
+  if (!isTauriRuntime()) return [];
+  return invokeTauri<ChromeProfileOption[]>("list_chrome_profiles");
+}
+
+export async function setAccountChromeProfile(
+  accountId: string,
+  profileDir: string | null,
+): Promise<HudBridgeSnapshot> {
+  return invokeTauri<HudBridgeSnapshot>("set_account_chrome_profile", {
+    accountId,
+    profileDir,
+  });
+}
+
+export async function startDesktopDragging(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await getCurrentWindow().startDragging();
+  } catch {
+    // Ignore transient drag errors
+  }
+}
+
 export async function resizePopoverWindow(height: number): Promise<void> {
   if (!isTauriRuntime()) return;
   const clamped = Math.max(360, Math.min(540, Math.round(height)));
@@ -287,6 +342,15 @@ export async function onDesktopNotify(
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<DesktopNotifyPayload>("qp://notify", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onAgyLoginUrl(
+  handler: (payload: { url: string }) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<{ url: string }>("qp://agy-login-url", (event) => {
     handler(event.payload);
   });
 }

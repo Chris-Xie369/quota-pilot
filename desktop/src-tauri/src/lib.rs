@@ -31,6 +31,9 @@ pub struct AppState {
     pub cloud_sync_in_flight: Arc<AtomicBool>,
     pub cloud_sync_lock: Arc<tokio::sync::Mutex<()>>,
     pub pinned: Arc<AtomicBool>,
+    pub window_initialized: Arc<AtomicBool>,
+    pub bounds_save_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    pub agy_login: Arc<agy_poll::AgyLoginController>,
     pub last_shown_ms: Arc<AtomicU64>,
     pub last_blur_hidden_ms: Arc<AtomicU64>,
 }
@@ -60,7 +63,7 @@ pub(crate) fn build_snapshot(
         .pending_agy_snapshot
         .as_ref()
         .and_then(|s| s.summary.clone());
-    let agy_active_email = state.active_agy_email.clone().or_else(|| {
+    let agy_active_email = state.active_agy_email.clone().filter(|_| store.agy_poll_error.is_none()).or_else(|| {
         state
             .pending_agy_snapshot
             .as_ref()
@@ -81,6 +84,16 @@ pub(crate) fn build_snapshot(
     };
 
     cfg.cloud_sync_api_key.clear();
+    let mut agy_checked_at = std::collections::HashMap::new();
+    let mut agy_verified_ids = Vec::new();
+    for account in &state.accounts {
+        let Some((email, at)) = state.agy_verified_history.get(&account.id) else { continue };
+        let key = account.account_key.as_deref().filter(|s| s.contains('@')).or(account.email_hint.as_deref());
+        if key.is_some_and(|s| s.trim().eq_ignore_ascii_case(email)) {
+            agy_verified_ids.push(account.id.clone());
+            agy_checked_at.insert(account.id.clone(), *at);
+        }
+    }
     let bridge_status = DesktopBridgeStatus {
         verified_google_ids: state.accounts.iter().filter(|a|{
             let Some(email)=a.account_key.as_deref().filter(|s|s.contains('@')).or(a.email_hint.as_deref()) else {return false};
@@ -89,10 +102,16 @@ pub(crate) fn build_snapshot(
                 || (store.has_account_profile(&a.id) && a.last_synced_at.is_some()))
         }).map(|a|a.id.clone()).collect(),
         agy_verified_id: state.agy_verified_id.clone().filter(|_|store.agy_poll_error.is_none()),
+        agy_verified_ids,
+        agy_checked_at,
         agy_polling: store.agy_polling,
+        agy_login_busy: store.agy_login_busy,
+        agy_login_no_browser: cfg.agy_login_no_browser,
+        agy_login_url: store.agy_login_url.clone(),
         agy_poll_error: store.agy_poll_error.clone(),
         chrome_notices: state.chrome_notices.clone(),
         chrome_connected: chrome_bridge::connected(&store.data_dir),
+        chrome_profile_bindings: cfg.chrome_profile_bindings.clone(),
         last_gemini_web_id: state.last_gemini_web_id.clone(),
         collector_busy: collector.collector_busy,
         collector_error: collector.last_error.clone(),
@@ -426,7 +445,7 @@ fn set_window_pinned(
 ) -> Result<HudBridgeSnapshot, String> {
     state.pinned.store(pinned, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(true);
+        let _ = window.set_always_on_top(pinned);
     }
     let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
     let collector_status = state.collector.snapshot_state();
@@ -482,8 +501,56 @@ fn hide_popover(app: AppHandle) {
 }
 
 #[tauri::command]
+fn minimize_window(app: AppHandle) {
+    window::minimize_window(&app);
+}
+
+#[tauri::command]
 fn resize_popover(app: AppHandle, width: f64, height: f64) {
     window::resize_popover(&app, width, height);
+}
+
+#[tauri::command]
+fn trigger_agy_login(
+    app: AppHandle,
+    account_id: Option<String>,
+    target_email: Option<String>,
+) -> Result<(), String> {
+    agy_poll::start_login(&app, account_id, target_email)
+}
+
+#[tauri::command]
+fn submit_agy_login_code(app: AppHandle, code: String) -> Result<(), String> {
+    agy_poll::submit_login_code(&app, code)
+}
+
+#[tauri::command]
+fn set_account_chrome_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    profile_dir: Option<String>,
+) -> Result<HudBridgeSnapshot, String> {
+    let pinned = state.pinned.load(Ordering::Relaxed);
+    let syncing = state.cloud_sync_in_flight.load(Ordering::Relaxed);
+    let collector_status = state.collector.snapshot_state();
+    let snapshot = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "状态锁已损坏".to_string())?;
+        store
+            .set_account_chrome_profile(&account_id, profile_dir)
+            .map_err(|e| format!("保存 Chrome 资料绑定失败: {}", e))?;
+        build_snapshot(&mut store, &collector_status, pinned, syncing)?
+    };
+    broadcast_snapshot(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn cancel_agy_login(app: AppHandle) {
+    agy_poll::cancel_login(&app);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -517,6 +584,7 @@ pub fn run() {
             let initial_state_existed = store.state_existed_on_load;
 
             let (cloud_sync_tx, cloud_sync_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            let (bounds_save_tx, mut bounds_save_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
             let cloud_sync_in_flight = Arc::new(AtomicBool::new(false));
             let cloud_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
 
@@ -527,8 +595,33 @@ pub fn run() {
                 cloud_sync_in_flight,
                 cloud_sync_lock,
                 pinned: Arc::new(AtomicBool::new(false)),
+                window_initialized: Arc::new(AtomicBool::new(false)),
+                bounds_save_tx: Some(bounds_save_tx),
+                agy_login: Arc::new(agy_poll::AgyLoginController::new()),
                 last_shown_ms: Arc::new(AtomicU64::new(0)),
                 last_blur_hidden_ms: Arc::new(AtomicU64::new(0)),
+            });
+
+            window::initialize_window_bounds(app.handle());
+            let bounds_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while bounds_save_rx.recv().await.is_some() {
+                    loop {
+                        let sleep = tokio::time::sleep(std::time::Duration::from_millis(400));
+                        tokio::pin!(sleep);
+                        tokio::select! {
+                            msg = bounds_save_rx.recv() => {
+                                if msg.is_none() {
+                                    break;
+                                }
+                            }
+                            _ = &mut sleep => {
+                                break;
+                            }
+                        }
+                    }
+                    window::capture_and_save_window_bounds(&bounds_handle);
+                }
             });
 
             tray::setup_tray(app.handle())?;
@@ -571,18 +664,37 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::Focused(false) = event {
-                    window::handle_focus_lost(window.app_handle());
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        window::hide_popover(window.app_handle());
+                    }
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            if let Some(tx) = &state.bounds_save_tx {
+                                let _ = tx.send(());
+                            }
+                        }
+                    }
+                    WindowEvent::Focused(false) => {
+                        window::handle_focus_lost(window.app_handle());
+                    }
+                    WindowEvent::Focused(true) => {
+                        window::handle_focus_gained(window.app_handle());
+                    }
+                    _ => {}
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             get_hud_snapshot,
             accounts::chrome_account_suggestions,
+            accounts::list_chrome_profiles,
             accounts::open_chrome_source,
             accounts::add_local_accounts,
             accounts::import_google_page,
             accounts::add_manual_pool,
+            set_account_chrome_profile,
             update_desktop_config,
             update_pool_manual,
             rename_account,
@@ -594,7 +706,11 @@ pub fn run() {
             export_backup_json,
             import_backup_json,
             hide_popover,
+            minimize_window,
             resize_popover,
+            trigger_agy_login,
+            submit_agy_login_code,
+            cancel_agy_login,
             cdp_collector::connect_google_account,
             cdp_collector::relogin_google_account,
             cdp_collector::refresh_accounts,

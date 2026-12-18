@@ -57,6 +57,9 @@ export async function POST(request: Request) {
 
     const normalizedEmail = parsed.data.accountEmail?.trim().toLowerCase();
     const identity = targetAccount?.accountKey?.includes("@") ? targetAccount.accountKey : targetAccount?.emailHint;
+    if (targetAccount && !identity?.includes("@")) {
+      return NextResponse.json({ error: "请先为所选账号填写邮箱，以便核对本机登录身份" }, { status: 409 });
+    }
     if (identity?.includes("@") && normalizedEmail && identity.trim().toLowerCase() !== normalizedEmail) {
       return NextResponse.json({ error: "所选 Antigravity 账号与邮箱不一致" }, { status: 409 });
     }
@@ -68,28 +71,15 @@ export async function POST(request: Request) {
       );
     }
 
-    const requestedEmail = normalizedEmail || (identity?.includes("@") ? identity.trim().toLowerCase() : null);
-    if (collected.email && requestedEmail !== collected.email) {
+    const requestedEmail = normalizedEmail || identity?.trim().toLowerCase();
+    if (!collected.email || requestedEmail !== collected.email) {
       return NextResponse.json({ error: "Antigravity 当前登录邮箱与所选账号不同，请重新选择" }, { status: 409 });
     }
-    const accountKey =
-      normalizedEmail ||
-      targetAccount?.accountKey ||
-      targetAccount?.emailHint?.trim().toLowerCase() ||
-      `account:${targetAccount!.id}`;
-
     const parsedBatch = syncQuotaBatchSchema.parse({
       mode: "batch",
-      accountKey,
+      accountKey: collected.email,
       source: "agy_cli",
-      ...(normalizedEmail
-        ? {
-            account: {
-              defaultName: normalizedEmail.split("@")[0] || normalizedEmail,
-              emailHint: normalizedEmail,
-            },
-          }
-        : {}),
+      account: { emailHint: collected.email },
       syncStatus: "synced",
       syncError: null,
       pools: collected.pools,

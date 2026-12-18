@@ -1,4 +1,4 @@
-import { parseAgyUsageOutput } from "./agy-cli";
+import { verifiedAgyUsage } from "./agy-cli";
 import { syncQuotaBatchSchema } from "../validators";
 
 export type ProbeTarget = { local: string } | { wsl: string };
@@ -16,38 +16,23 @@ export function probeCommand(target: ProbeTarget, check: "version" | "identity" 
   };
 }
 
-export function summarizeProbes(ids: Array<string | null>) {
+// Each round uses the same target order, regardless of command completion order.
+export function summarizeProbes(ids: Array<string | null>, previous?: Array<string | null>) {
   const distinct = new Set(ids.filter(Boolean)).size;
-  return { distinct, complete: distinct > 0 && distinct === ids.length };
-}
-
-function identity(status: string) {
-  const match = /^Signed in as ([^\s@]+@[^\s@]+\.[^\s@]+)(?:\s+\(.+\)\.?)?$/i.exec(status.trim());
-  if (!match) throw new Error("未识别登录邮箱");
-  return match[1]!.toLowerCase();
+  const stable = !previous || (previous.length === ids.length && ids.every((id, i) => id === previous[i]));
+  return { distinct, complete: distinct > 0 && distinct === ids.length && stable };
 }
 
 // This adapter is read-only. Source names, terminal paths and manual bindings
 // never establish which account owns a report.
 export function verifiedAgyBatch(before: string, usage: string, after: string, expected?: string) {
-  const email = identity(before);
-  if (identity(after) !== email || (expected !== undefined && expected.trim().toLowerCase() !== email)) {
-    throw new Error("账号已切换或不符合预期");
-  }
-  const raw = JSON.parse(usage);
-  if (raw?.status !== "SUCCESS" || raw.command?.name !== "usage") {
-    throw new Error("用量查询失败");
-  }
-  const parsed = parseAgyUsageOutput(usage);
-  if (!parsed.pools.length || (parsed.email && parsed.email !== email)) {
-    throw new Error("额度为空或账号冲突");
-  }
+  const { email, pools } = verifiedAgyUsage(before, usage, after, expected);
   return syncQuotaBatchSchema.parse({
     mode: "batch",
     source: "agy_cli",
     accountKey: email,
     account: {emailHint: email},
     syncStatus: "synced",
-    pools: parsed.pools,
+    pools,
   });
 }

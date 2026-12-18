@@ -2,12 +2,8 @@
 
 import * as React from "react";
 import {
-  ArrowDown,
-  ArrowUp,
-  Check,
   Clock3,
   RotateCcw,
-  Trash2,
   X,
 } from "lucide-react";
 import { computePaceInfo } from "@/lib/quota/pace";
@@ -20,15 +16,6 @@ import {
 } from "@/lib/utils";
 import type { AccountDto, QuotaPoolDto, QuotaStatus } from "@/types/quota";
 import { parseFiniteNumberInput, type HudHostAdapter } from "./types";
-
-const ACCOUNT_COLOR_SWATCHES = [
-  "#06B6D4",
-  "#3B82F6",
-  "#10B981",
-  "#8B5CF6",
-  "#F59E0B",
-  "#EC4899",
-];
 
 const STATUS_PRESETS: Array<{
   label: string;
@@ -47,8 +34,8 @@ interface TelemetryDetailBarProps {
   now: Date;
   isDark: boolean;
   adapter: HudHostAdapter;
-  orderedAccountIds: string[];
-  accountIndex: number;
+  orderedAccountIds?: string[];
+  accountIndex?: number;
   onClose: () => void;
   onNotify: (kind: "info" | "error", text: string) => void;
 }
@@ -76,8 +63,6 @@ export function TelemetryDetailBar({
   now,
   isDark,
   adapter,
-  orderedAccountIds,
-  accountIndex,
   onClose,
   onNotify,
 }: TelemetryDetailBarProps) {
@@ -89,9 +74,6 @@ export function TelemetryDetailBar({
   const [remDraft, setRemDraft] = React.useState(
     String(pool.remainingValue ?? 0),
   );
-  const [nameDraft, setNameDraft] = React.useState(account.name);
-  const [confirmDelete, setConfirmDelete] = React.useState(false);
-  const [manageOpen, setManageOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
 
   React.useEffect(() => {
@@ -99,12 +81,7 @@ export function TelemetryDetailBar({
     setRemDraft(String(pool.remainingValue ?? 0));
   }, [pool.id, pace.remainingPct, pool.remainingValue]);
 
-  React.useEffect(() => {
-    setNameDraft(account.name);
-    setConfirmDelete(false);
-  }, [account.id, account.name]);
-
-  const btnHeight = isWeb ? "min-h-[40px] sm:min-h-[28px]" : "min-h-[26px]";
+  const btnHeight = isWeb ? "min-h-[40px] sm:min-h-[28px]" : "min-h-[28px]";
 
   const runAction = async (fn: () => Promise<void> | void) => {
     setBusy(true);
@@ -115,16 +92,6 @@ export function TelemetryDetailBar({
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleReorder = (direction: "up" | "down") => {
-    if (!adapter.onReorderAccount) return;
-    const targetIdx = direction === "up" ? accountIndex - 1 : accountIndex + 1;
-    if (targetIdx < 0 || targetIdx >= orderedAccountIds.length) return;
-    const nextOrder = [...orderedAccountIds];
-    const [moved] = nextOrder.splice(accountIndex, 1);
-    nextOrder.splice(targetIdx, 0, moved);
-    void runAction(() => adapter.onReorderAccount?.(account, direction, nextOrder));
   };
 
   const readoutText = pool.mode === "numeric" && !pool.totalValue
@@ -413,204 +380,14 @@ export function TelemetryDetailBar({
           if (value && Date.parse(value) <= Date.now()) return onNotify("error", "请选择未来的刷新时间");
           void runAction(() => adapter.onUpdatePool?.(pool, { nextResetAt: value ? new Date(value).toISOString() : null }));
         }}>
-          <label className="flex flex-wrap items-center gap-1">下次刷新
+          <label className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--qp-text-muted)]">下次刷新
             <input type="datetime-local" name="time" key={pool.id + pool.nextResetAt}
               defaultValue={pool.nextResetAt ? new Date(Date.parse(pool.nextResetAt) - new Date(pool.nextResetAt).getTimezoneOffset() * 60000).toISOString().slice(0,16) : ""}
-              className={cn("min-w-0 rounded border border-[var(--qp-border)] bg-[var(--qp-surface)] px-1", btnHeight)} />
+              className={cn("min-w-0 rounded-md border border-[var(--qp-border)] bg-[var(--qp-surface)] px-2 text-[12px] text-[var(--qp-text)]", btnHeight)} />
           </label>
-          <button className={cn("cursor-pointer px-2 font-medium text-[var(--qp-accent)]",btnHeight)} disabled={busy} type="submit">保存时间</button>
+          <button className={cn("cursor-pointer rounded-md border border-[var(--qp-border)] bg-[var(--qp-surface)] px-2.5 text-[11px] font-medium text-[var(--qp-accent)] hover:border-[var(--qp-accent)]",btnHeight)} disabled={busy} type="submit">保存时间</button>
         </form>
       )}
-      {/* Account lightweight management bar */}
-      {(adapter.onRenameAccount ||
-        adapter.onReorderAccount ||
-        adapter.onDeleteAccount) ? (
-        <div
-          className="mt-2 border-t pt-2"
-          style={{ borderColor: "var(--qp-border)" }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setManageOpen((prev) => !prev)}
-              className={cn(
-                "rounded-md px-2 text-[11px] font-medium text-[var(--qp-text-muted)] hover:text-[var(--qp-text)] cursor-pointer",
-                btnHeight,
-              )}
-            >
-              {manageOpen ? "收起账号管理" : "账号管理（改名 · 色标 · 排序 · 删除）"}
-            </button>
-
-            <div className="flex items-center gap-1">
-              {adapter.onReorderAccount ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={busy || accountIndex <= 0}
-                    onClick={() => handleReorder("up")}
-                    aria-label="上移账号"
-                    title="上移账号"
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-md border px-2 text-[var(--qp-text-secondary)] hover:text-[var(--qp-text)] disabled:opacity-40 cursor-pointer",
-                      btnHeight,
-                    )}
-                    style={{
-                      backgroundColor: "var(--qp-surface)",
-                      borderColor: "var(--qp-border)",
-                    }}
-                  >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      busy || accountIndex >= orderedAccountIds.length - 1
-                    }
-                    onClick={() => handleReorder("down")}
-                    aria-label="下移账号"
-                    title="下移账号"
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-md border px-2 text-[var(--qp-text-secondary)] hover:text-[var(--qp-text)] disabled:opacity-40 cursor-pointer",
-                      btnHeight,
-                    )}
-                    style={{
-                      backgroundColor: "var(--qp-surface)",
-                      borderColor: "var(--qp-border)",
-                    }}
-                  >
-                    <ArrowDown className="h-3.5 w-3.5" />
-                  </button>
-                </>
-              ) : null}
-            </div>
-          </div>
-
-          {manageOpen ? (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              {adapter.onRenameAccount ? (
-                <>
-                  <input
-                    type="text"
-                    value={nameDraft}
-                    maxLength={60}
-                    onChange={(e) => setNameDraft(e.target.value)}
-                    aria-label="账号别名"
-                    className={cn(
-                      "min-w-[120px] flex-1 rounded-md border px-2 text-[12px] text-[var(--qp-text)]",
-                      btnHeight,
-                    )}
-                    style={{
-                      backgroundColor: "var(--qp-surface)",
-                      borderColor: "var(--qp-border-strong)",
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={busy || !nameDraft.trim()}
-                    onClick={() =>
-                      void runAction(() =>
-                        adapter.onRenameAccount?.(account, {
-                          name: nameDraft.trim(),
-                        }),
-                      )
-                    }
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border px-2 text-[11px] font-medium text-[var(--qp-text)] hover:border-[var(--qp-accent)] cursor-pointer disabled:opacity-50",
-                      btnHeight,
-                    )}
-                    style={{
-                      backgroundColor: "var(--qp-surface)",
-                      borderColor: "var(--qp-border)",
-                    }}
-                  >
-                    <Check className="h-3 w-3" />
-                    <span>保存名称</span>
-                  </button>
-
-                  <div className="flex items-center gap-1">
-                    {ACCOUNT_COLOR_SWATCHES.map((swatch) => {
-                      const active =
-                        account.colorTag.toLowerCase() === swatch.toLowerCase();
-                      return (
-                        <button
-                          key={swatch}
-                          type="button"
-                          disabled={busy}
-                          aria-label={`选择色标 ${swatch}`}
-                          onClick={() =>
-                            void runAction(() =>
-                              adapter.onRenameAccount?.(account, {
-                                colorTag: swatch,
-                              }),
-                            )
-                          }
-                          className={cn(
-                            "flex items-center justify-center rounded-full border transition-transform cursor-pointer",
-                            isWeb ? "h-10 w-10 sm:h-7 sm:w-7" : "h-5 w-5",
-                            active ? "scale-110 ring-2 ring-[var(--qp-accent)]" : "",
-                          )}
-                          style={{
-                            backgroundColor: swatch,
-                            borderColor: "var(--qp-surface)",
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                </>
-              ) : null}
-
-              {adapter.onDeleteAccount ? (
-                confirmDelete ? (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void runAction(() => adapter.onDeleteAccount?.(account))
-                      }
-                      className={cn(
-                        "rounded-md bg-rose-600 px-2.5 text-[11px] font-semibold text-white hover:bg-rose-500 cursor-pointer disabled:opacity-50",
-                        btnHeight,
-                      )}
-                    >
-                      确认删除
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setConfirmDelete(false)}
-                      className={cn(
-                        "rounded-md border px-2 text-[11px] text-[var(--qp-text-secondary)] cursor-pointer",
-                        btnHeight,
-                      )}
-                      style={{
-                        backgroundColor: "var(--qp-surface)",
-                        borderColor: "var(--qp-border)",
-                      }}
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setConfirmDelete(true)}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md border border-rose-500/35 px-2 text-[11px] font-medium text-rose-400 hover:bg-rose-500/15 cursor-pointer",
-                      btnHeight,
-                    )}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>删除账号</span>
-                  </button>
-                )
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   );
 }

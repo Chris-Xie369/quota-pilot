@@ -2054,16 +2054,36 @@ fn prepare_connect_or_relogin<R: Runtime>(
     Ok(snapshot)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SingleAccountRefreshMode {
+    HeadlessProfile,
+    ExtensionBridge,
+    AgyCliOnly,
+    NotConnected,
+}
+
+pub(crate) fn decide_single_account_refresh_mode(
+    has_profile: bool,
+    uses_extension: bool,
+    browser_active: bool,
+    should_poll_agy: bool,
+    agy_available: bool,
+) -> SingleAccountRefreshMode {
+    if has_profile && (!browser_active || !uses_extension) {
+        SingleAccountRefreshMode::HeadlessProfile
+    } else if browser_active {
+        SingleAccountRefreshMode::ExtensionBridge
+    } else if should_poll_agy && agy_available {
+        SingleAccountRefreshMode::AgyCliOnly
+    } else {
+        SingleAccountRefreshMode::NotConnected
+    }
+}
+
 pub fn start_refresh_accounts<R: Runtime>(
     app: &AppHandle<R>,
     account_id: Option<String>,
 ) -> std::result::Result<HudBridgeSnapshot, String> {
-    if account_id.is_none() {
-        crate::agy_poll::start(app);
-    }
-    let Some(chrome_path) = detect_local_chrome(None) else {
-        return Err("未在本机检测到 Google Chrome 或 Edge 浏览器".to_string());
-    };
     let Some(state) = app.try_state::<AppState>() else {
         return Err("应用状态未初始化".to_string());
     };
@@ -2074,41 +2094,91 @@ pub fn start_refresh_accounts<R: Runtime>(
         .map_err(|_| "状态锁已损坏".to_string())?;
     let _ = store.read_state_with_resets(Utc::now());
     let pinned = state.pinned.load(std::sync::atomic::Ordering::Relaxed);
+    let agy_available = crate::agy_bridge::detect_agy_executable().is_some();
+    let should_poll_agy = match account_id.as_deref() {
+        None => true,
+        Some(target_id) => {
+            store.state.agy_verified_id.as_deref() == Some(target_id)
+                || store.state.agy_verified_id.is_none()
+        }
+    };
 
     let browser_active = crate::chrome_bridge::connected(&store.data_dir);
-    if browser_active {
-        crate::chrome_bridge::request_refresh(&store.data_dir).map_err(|e|e.to_string())?;
-        let fallback_needed = store.state.accounts.iter().any(|a| {
-            account_id.as_ref().is_none_or(|id| id == &a.id)
-                && a.chrome_profile.as_deref() != Some("Chrome 扩展")
-                && store.has_account_profile(&a.id)
-        });
-        if !fallback_needed {
-            let snap=build_snapshot(&mut store,&state.collector.snapshot_state(),pinned,state.cloud_sync_in_flight.load(std::sync::atomic::Ordering::Relaxed))?;
-            drop(store);
-            emit_notify(app,"info","已请求已连接的 Chrome 资料更新，完成后自动显示");
-            return Ok(snap);
-        }
-    }
-    let targets: Vec<RefreshTarget> = if let Some(ref target_id) = account_id {
+
+    if let Some(ref target_id) = account_id {
         let Some(acc) = store.state.accounts.iter().find(|a| &a.id == target_id) else {
             return Err(format!("账号不存在: {}", target_id));
         };
-        if !store.has_account_profile(target_id) {
-            let msg = "当前设备尚未登录此账号，请点击「需重登」".to_string();
-            let _ = store.mark_account_sync_failure(target_id, "needs_login", &msg, Utc::now());
-            let collector_status = state.collector.snapshot_state();
-            let syncing = state
-                .cloud_sync_in_flight
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let snap = build_snapshot(&mut store, &collector_status, pinned, syncing).ok();
-            drop(store);
-            if let Some(snap) = snap {
-                crate::broadcast_snapshot(app, &snap);
+        let has_profile = store.has_account_profile(target_id);
+        let uses_extension = acc.chrome_profile.as_deref() == Some("Chrome 扩展");
+        let mode = decide_single_account_refresh_mode(
+            has_profile,
+            uses_extension,
+            browser_active,
+            should_poll_agy,
+            agy_available,
+        );
+
+        match mode {
+            SingleAccountRefreshMode::ExtensionBridge => {
+                crate::chrome_bridge::request_refresh(&store.data_dir)
+                    .map_err(|e| e.to_string())?;
+                let snap = build_snapshot(
+                    &mut store,
+                    &state.collector.snapshot_state(),
+                    pinned,
+                    state
+                        .cloud_sync_in_flight
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )?;
+                drop(store);
+                if should_poll_agy && agy_available {
+                    crate::agy_poll::start(app);
+                }
+                emit_notify(app, "info", "已请求刷新当前账号，完成后自动更新");
+                return Ok(snap);
             }
-            return Err(msg);
+            SingleAccountRefreshMode::AgyCliOnly => {
+                let snap = build_snapshot(
+                    &mut store,
+                    &state.collector.snapshot_state(),
+                    pinned,
+                    state
+                        .cloud_sync_in_flight
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )?;
+                drop(store);
+                crate::agy_poll::start(app);
+                emit_notify(app, "info", "正在刷新本机 Antigravity 额度");
+                return Ok(snap);
+            }
+            SingleAccountRefreshMode::NotConnected => {
+                return Err(
+                    "当前账号尚未连接 Chrome 扩展或独立登录，请在「编辑」中连接".to_string(),
+                );
+            }
+            SingleAccountRefreshMode::HeadlessProfile => {}
         }
-        vec![RefreshTarget {
+
+        let Some(chrome_path) = detect_local_chrome(None) else {
+            if should_poll_agy && agy_available {
+                let snap = build_snapshot(
+                    &mut store,
+                    &state.collector.snapshot_state(),
+                    pinned,
+                    state
+                        .cloud_sync_in_flight
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )?;
+                drop(store);
+                crate::agy_poll::start(app);
+                emit_notify(app, "info", "未检测到 Chrome，已仅刷新本机 Antigravity 额度");
+                return Ok(snap);
+            }
+            return Err("未在本机检测到 Google Chrome 或 Edge 浏览器".to_string());
+        };
+
+        let targets = vec![RefreshTarget {
             account_id: acc.id.clone(),
             account_name: acc.name.clone(),
             fallback_key: acc
@@ -2117,14 +2187,76 @@ pub fn start_refresh_accounts<R: Runtime>(
                 .or_else(|| acc.email_hint.clone())
                 .unwrap_or_else(|| format!("account:{}", acc.id)),
             profile_dir: store.account_profile_dir(&acc.id),
-        }]
-    } else {
+        }];
+
+        let progress_label = format!("正在静默刷新 {}...", targets[0].account_name);
+        let job_id = state
+            .collector
+            .try_begin_job(account_id.clone(), progress_label)?;
+
+        let max_concurrency = store.config.max_concurrency;
+        let include_cloud_billing = store.config.include_cloud_billing;
+        let collector_status = state.collector.snapshot_state();
+        let syncing = state
+            .cloud_sync_in_flight
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let snapshot = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
+        drop(store);
+        if should_poll_agy && agy_available {
+            crate::agy_poll::start(app);
+        }
+        let _ = app.emit("qp://state-updated", &snapshot);
+
+        let app_clone = app.clone();
+        let runtime_clone = state.collector.clone();
+        tauri::async_runtime::spawn(async move {
+            run_parallel_headless_refresh(
+                app_clone,
+                chrome_path,
+                targets,
+                max_concurrency,
+                include_cloud_billing,
+                false,
+                runtime_clone,
+                job_id,
+            )
+            .await;
+        });
+
+        return Ok(snapshot);
+    }
+
+    if browser_active {
+        crate::chrome_bridge::request_refresh(&store.data_dir).map_err(|e| e.to_string())?;
+        let fallback_needed = store.state.accounts.iter().any(|a| {
+            a.chrome_profile.as_deref() != Some("Chrome 扩展")
+                && store.has_account_profile(&a.id)
+        });
+        if !fallback_needed {
+            let snap = build_snapshot(
+                &mut store,
+                &state.collector.snapshot_state(),
+                pinned,
+                state
+                    .cloud_sync_in_flight
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )?;
+            drop(store);
+            crate::agy_poll::start(app);
+            emit_notify(app, "info", "已请求已连接的 Chrome 资料更新，完成后自动显示");
+            return Ok(snap);
+        }
+    }
+
+    let targets: Vec<RefreshTarget> = {
         let list: Vec<RefreshTarget> = store
             .state
             .accounts
             .iter()
-            .filter(|a| store.has_account_profile(&a.id)
-                && (!browser_active || a.chrome_profile.as_deref()!=Some("Chrome 扩展")))
+            .filter(|a| {
+                store.has_account_profile(&a.id)
+                    && (!browser_active || a.chrome_profile.as_deref() != Some("Chrome 扩展"))
+            })
             .map(|acc| RefreshTarget {
                 account_id: acc.id.clone(),
                 account_name: acc.name.clone(),
@@ -2137,8 +2269,18 @@ pub fn start_refresh_accounts<R: Runtime>(
             })
             .collect();
         if list.is_empty() {
-            if crate::agy_bridge::detect_agy_executable().is_some(){
-                return build_snapshot(&mut store,&state.collector.snapshot_state(),pinned,state.cloud_sync_in_flight.load(std::sync::atomic::Ordering::Relaxed));
+            if agy_available {
+                let snap = build_snapshot(
+                    &mut store,
+                    &state.collector.snapshot_state(),
+                    pinned,
+                    state
+                        .cloud_sync_in_flight
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )?;
+                drop(store);
+                crate::agy_poll::start(app);
+                return Ok(snap);
             }
             let msg = if store.state.accounts.is_empty() {
                 "尚未添加 Google 账号，请先点击「+」"
@@ -2148,6 +2290,23 @@ pub fn start_refresh_accounts<R: Runtime>(
             return Err(msg.to_string());
         }
         list
+    };
+
+    let Some(chrome_path) = detect_local_chrome(None) else {
+        if agy_available {
+            let snap = build_snapshot(
+                &mut store,
+                &state.collector.snapshot_state(),
+                pinned,
+                state
+                    .cloud_sync_in_flight
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )?;
+            drop(store);
+            crate::agy_poll::start(app);
+            return Ok(snap);
+        }
+        return Err("未在本机检测到 Google Chrome 或 Edge 浏览器".to_string());
     };
 
     let progress_label = if targets.len() == 1 {
@@ -2167,6 +2326,7 @@ pub fn start_refresh_accounts<R: Runtime>(
         .load(std::sync::atomic::Ordering::Relaxed);
     let snapshot = build_snapshot(&mut store, &collector_status, pinned, syncing)?;
     drop(store);
+    crate::agy_poll::start(app);
     let _ = app.emit("qp://state-updated", &snapshot);
 
     let app_clone = app.clone();
@@ -2285,6 +2445,7 @@ fn spawn_bootstrap_unmapped_profiles(app: AppHandle, ignore_cloud_guard: bool) {
 pub fn spawn_background_scheduler<R: Runtime>(app: AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut startup=true;
         loop {
             ticker.tick().await;
@@ -2316,6 +2477,10 @@ pub fn spawn_background_scheduler<R: Runtime>(app: AppHandle<R>) {
                 } else {
                     crate::agy_poll::start(&app);
                 }
+            } else if enabled {
+                use crate::agy_poll::Probe;
+                let visible = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
+                crate::agy_poll::check_switch(&app, if visible { Probe::Visible } else { Probe::Hidden }).await;
             }
             startup=false;
         }
@@ -3037,5 +3202,29 @@ mod tests {
         assert_ne!(acc.sync_status, "synced");
         assert_eq!(acc.pools.len(), 1);
         assert_eq!(acc.pools[0].percentage, Some(80.0));
+    }
+
+    #[test]
+    fn test_decide_single_account_refresh_mode() {
+        assert_eq!(
+            decide_single_account_refresh_mode(true, true, true, true, true),
+            SingleAccountRefreshMode::ExtensionBridge
+        );
+        assert_eq!(
+            decide_single_account_refresh_mode(true, false, true, false, true),
+            SingleAccountRefreshMode::HeadlessProfile
+        );
+        assert_eq!(
+            decide_single_account_refresh_mode(false, false, false, true, true),
+            SingleAccountRefreshMode::AgyCliOnly
+        );
+        assert_eq!(
+            decide_single_account_refresh_mode(false, false, false, false, true),
+            SingleAccountRefreshMode::NotConnected
+        );
+        assert_eq!(
+            decide_single_account_refresh_mode(false, false, true, false, false),
+            SingleAccountRefreshMode::ExtensionBridge
+        );
     }
 }

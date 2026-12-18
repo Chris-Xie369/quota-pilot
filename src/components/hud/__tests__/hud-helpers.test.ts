@@ -2,11 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   filterAccountPoolsForHudTab,
   formatBillingSummary,
+  getAccountConnectionState,
+  getAccountSwitcherSummary,
   isAccountAgyLive,
   isHudPoolLive,
   parseFiniteNumberInput,
   pickPilotCallouts,
+  resolveActiveAccountId,
+  resolveAgDisplayAccount,
+  resolveAgyActionLabel,
   resolveOuterRingColor,
+  resolveRecommendedSpareAccountId,
+  sortAccountsForSwitcher,
 } from "@/components/hud/types";
 import type {
   AccountDto,
@@ -72,6 +79,22 @@ function makeAccount(overrides: Partial<AccountDto>): AccountDto {
 }
 
 describe("filterAccountPoolsForHudTab", () => {
+  it("keeps separately verified AG accounts visible without switching the local client", async () => {
+    const {hasVerifiedSource, resolveClientAccounts} = await import("../types");
+    const accounts = ["a","b","c","d"].map(id => makeAccount({
+      id, accountKey:id+"@example.org", emailHint:id+"@example.org", syncStatus:"manual",
+    }));
+    for (const ids of [["c","b"],["b","c"],["c","b","b"]]) {
+      const bridge = {verifiedGoogleIds:[], agyVerifiedId:"a", agyVerifiedIds:ids,
+        agyActiveEmail:"a@example.org", agyBoundAccountId:"a", agyBindingConfirmed:true};
+      const visible = accounts.filter(a => hasVerifiedSource(a,bridge));
+      expect(visible.map(a => a.id)).toEqual(["a","b","c"]);
+      expect(resolveClientAccounts(visible, "", bridge).agy).toBe("a");
+      expect(resolveClientAccounts(visible, "", {...bridge,hasPendingAgySnapshot:true}).agySource).toBe("待确认");
+      const disconnected = {verifiedGoogleIds:[], agyVerifiedIds:ids};
+      expect(resolveClientAccounts(visible, "", disconnected).agy).toBe("");
+    }
+  });
   it("shows verified accounts only, never treating a saved email or binding as login", async () => {
     const { hasVerifiedSource } = await import("../types");
     const manual = makeAccount({syncStatus:"manual",pools:[makePool({lastUpdatedBy:"manual"})]});
@@ -621,5 +644,248 @@ describe("resolveOuterRingColor", () => {
         hasLiveData: false,
       }),
     ).toBe("#64748B");
+  });
+});
+
+describe("single-account switcher helpers", () => {
+  it("reports connection state badge per account source", () => {
+    const cliAcc = makeAccount({ id: "a1", syncStatus: "manual" });
+    const syncedAcc = makeAccount({ id: "a2", syncStatus: "synced" });
+    const needsLoginAcc = makeAccount({ id: "a3", syncStatus: "needs_login" });
+    const pendingAcc = makeAccount({ id: "a4", syncStatus: "manual" });
+
+    const bridge = {
+      agyVerifiedId: "a1",
+      verifiedGoogleIds: ["a2"],
+    };
+
+    expect(getAccountConnectionState(cliAcc, bridge)).toEqual({
+      state: "cli_live",
+      label: "本机 CLI",
+    });
+    expect(getAccountConnectionState(syncedAcc, bridge)).toEqual({
+      state: "synced",
+      label: "已同步",
+    });
+    expect(getAccountConnectionState(needsLoginAcc, bridge)).toEqual({
+      state: "needs_login",
+      label: "需重登",
+    });
+    expect(getAccountConnectionState(pendingAcc, bridge)).toEqual({
+      state: "pending",
+      label: "待同步",
+    });
+  });
+
+  it("sorts switcher accounts by CLI active -> verified -> needs_login -> pending", () => {
+    const accounts = [
+      makeAccount({ id: "pending-1", sortOrder: 0, syncStatus: "manual" }),
+      makeAccount({ id: "relogin-1", sortOrder: 1, syncStatus: "needs_login" }),
+      makeAccount({ id: "synced-2", sortOrder: 3, syncStatus: "synced" }),
+      makeAccount({ id: "synced-1", sortOrder: 2, syncStatus: "synced" }),
+      makeAccount({ id: "cli-active", sortOrder: 4, syncStatus: "manual" }),
+    ];
+    const bridge = {
+      agyVerifiedId: "cli-active",
+      verifiedGoogleIds: ["synced-1", "synced-2"],
+    };
+
+    expect(sortAccountsForSwitcher(accounts, bridge).map((a) => a.id)).toEqual([
+      "cli-active",
+      "synced-1",
+      "synced-2",
+      "relogin-1",
+      "pending-1",
+    ]);
+  });
+
+  it("auto-follows only on agyVerifiedId edge changes and preserves manual browsing otherwise", () => {
+    const accounts = [
+      makeAccount({ id: "a", sortOrder: 0, syncStatus: "synced" }),
+      makeAccount({ id: "b", sortOrder: 1, syncStatus: "synced" }),
+      makeAccount({ id: "c", sortOrder: 2, syncStatus: "manual" }),
+    ];
+
+    // Edge change: CLI switched from "a" -> "b", should follow to "b"
+    expect(
+      resolveActiveAccountId({
+        accounts,
+        selectedId: "a",
+        prevAgyVerifiedId: "a",
+        bridge: { agyVerifiedId: "b", verifiedGoogleIds: ["a", "b"] },
+      }),
+    ).toBe("b");
+
+    // User manually browsed to "c" while CLI stayed on "b": must NOT snap back to "b"
+    expect(
+      resolveActiveAccountId({
+        accounts,
+        selectedId: "c",
+        prevAgyVerifiedId: "b",
+        bridge: { agyVerifiedId: "b", verifiedGoogleIds: ["a", "b"] },
+      }),
+    ).toBe("c");
+
+    // Selected account removed: fall back cleanly to CLI verified, then lastGeminiWebId, then top sorted
+    expect(
+      resolveActiveAccountId({
+        accounts,
+        selectedId: "deleted-id",
+        prevAgyVerifiedId: "b",
+        bridge: { agyVerifiedId: "b", verifiedGoogleIds: ["a", "b"] },
+      }),
+    ).toBe("b");
+    expect(
+      resolveActiveAccountId({
+        accounts,
+        selectedId: "deleted-id",
+        prevAgyVerifiedId: null,
+        bridge: { lastGeminiWebId: "a", verifiedGoogleIds: ["a", "b"] },
+      }),
+    ).toBe("a");
+    expect(resolveActiveAccountId({ accounts: [], selectedId: "a", prevAgyVerifiedId: null })).toBeNull();
+  });
+
+  it("decouples Antigravity live card from selected Google account unless explicitly toggled", () => {
+    const cliAcc = makeAccount({ id: "cli-a", emailHint: "alpha@gmail.com" });
+    const googleAcc = makeAccount({ id: "google-b", emailHint: "dev@gmail.com" });
+
+    // Same account: live, no toggle needed
+    expect(
+      resolveAgDisplayAccount({
+        selectedAccount: cliAcc,
+        agyLiveAccount: cliAcc,
+        viewMode: "live",
+      }),
+    ).toEqual({ account: cliAcc, isLive: true, canToggle: false });
+
+    // Different account in "live" mode: locks Antigravity card onto cliAcc with toggle available
+    expect(
+      resolveAgDisplayAccount({
+        selectedAccount: googleAcc,
+        agyLiveAccount: cliAcc,
+        viewMode: "live",
+      }),
+    ).toEqual({ account: cliAcc, isLive: true, canToggle: true });
+
+    // Explicitly toggled to "selected": shows googleAcc snapshot with toggle back to live
+    expect(
+      resolveAgDisplayAccount({
+        selectedAccount: googleAcc,
+        agyLiveAccount: cliAcc,
+        viewMode: "selected",
+      }),
+    ).toEqual({ account: googleAcc, isLive: false, canToggle: true });
+
+    // No active CLI account: falls back to selected Google account snapshot
+    expect(
+      resolveAgDisplayAccount({
+        selectedAccount: googleAcc,
+        agyLiveAccount: null,
+        viewMode: "live",
+      }),
+    ).toEqual({ account: googleAcc, isLive: false, canToggle: false });
+  });
+
+  it("computes Antigravity card top-right action label from CLI status and history", () => {
+    expect(resolveAgyActionLabel({ isCurrentCli: true, hasHistory: true })).toBeNull();
+    expect(resolveAgyActionLabel({ isCurrentCli: true, hasHistory: false })).toBeNull();
+    expect(resolveAgyActionLabel({ isCurrentCli: false, hasHistory: true })).toBe("切换 CLI");
+    expect(resolveAgyActionLabel({ isCurrentCli: false, hasHistory: false })).toBe("登录 CLI");
+  });
+
+  it("recommends the highest spare account when active CLI drops below 40% and surfaces auto_reset state", () => {
+    const cliLow = makeAccount({
+      id: "cli-low",
+      syncStatus: "synced",
+      pools: [
+        makePool({
+          id: "p-cli",
+          accountId: "cli-low",
+          category: "antigravity",
+          poolKey: "ag_gemini",
+          percentage: 25,
+          windowHours: 5,
+          lastUpdatedBy: "api",
+        }),
+      ],
+    });
+    const spareNeedsLogin = makeAccount({
+      id: "spare-bad",
+      syncStatus: "needs_login",
+      pools: [
+        makePool({
+          id: "p-bad",
+          accountId: "spare-bad",
+          category: "antigravity",
+          poolKey: "ag_gemini",
+          percentage: 100,
+          windowHours: 5,
+          lastUpdatedBy: "auto_reset",
+        }),
+      ],
+    });
+    const spareMid = makeAccount({
+      id: "spare-mid",
+      syncStatus: "synced",
+      pools: [
+        makePool({
+          id: "p-mid",
+          accountId: "spare-mid",
+          category: "antigravity",
+          poolKey: "ag_gemini",
+          percentage: 70,
+          windowHours: 5,
+          lastUpdatedBy: "api",
+        }),
+      ],
+    });
+    const spareBest = makeAccount({
+      id: "spare-best",
+      syncStatus: "synced",
+      pools: [
+        makePool({
+          id: "p-best",
+          accountId: "spare-best",
+          category: "antigravity",
+          poolKey: "ag_gemini",
+          percentage: 100,
+          windowHours: 5,
+          lastUpdatedBy: "auto_reset",
+        }),
+      ],
+    });
+
+    const accounts = [cliLow, spareNeedsLogin, spareMid, spareBest];
+    const bridge = { agyVerifiedId: "cli-low" };
+    const recommendedId = resolveRecommendedSpareAccountId(accounts, bridge);
+    expect(recommendedId).toBe("spare-best");
+
+    expect(getAccountSwitcherSummary(spareBest, bridge, undefined, recommendedId)).toEqual({
+      bottleneckPct: 100,
+      agAutoReset: true,
+      isRecommended: true,
+    });
+    expect(getAccountSwitcherSummary(spareMid, bridge, undefined, recommendedId)).toEqual({
+      bottleneckPct: 70,
+      agAutoReset: false,
+      isRecommended: false,
+    });
+
+    const cliHealthy = makeAccount({
+      ...cliLow,
+      pools: [
+        makePool({
+          id: "p-cli-ok",
+          accountId: "cli-low",
+          category: "antigravity",
+          poolKey: "ag_gemini",
+          percentage: 65,
+          windowHours: 5,
+          lastUpdatedBy: "api",
+        }),
+      ],
+    });
+    expect(resolveRecommendedSpareAccountId([cliHealthy, spareBest], bridge)).toBeNull();
   });
 });

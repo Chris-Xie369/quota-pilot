@@ -1,6 +1,17 @@
 import { SOURCE_META } from "./parsers/index.js";
 
 import { paymentPermission } from "./prepay-frame.js";
+import { checkAgyTab, describeAgyCheck, isAgyWeb } from "./agy-web-check.js";
+
+const agyWebCheck = document.getElementById("agyWebCheck");
+agyWebCheck.onclick = async () => {
+  agyWebCheck.disabled = true;
+  try {
+    document.getElementById("agyWebStatus").textContent = describeAgyCheck(await checkAgyTab());
+  } finally {
+    agyWebCheck.disabled = false;
+  }
+};
 
 const prepay = document.getElementById("prepay");
 let prepayEnabled = false;
@@ -24,19 +35,25 @@ void showPrepay();
 
 const connect = document.getElementById("connectDesktop");
 const refresh = document.getElementById("refreshDesktop");
+const desktopAutoTabs = document.getElementById("desktopAutoTabs");
 const desktopStatus = document.getElementById("desktopStatus");
 let connected = false;
 async function desktopAction(action) {
-  connect.disabled = refresh.disabled = true;
+  connect.disabled = refresh.disabled = desktopAutoTabs.disabled = true;
   const result = await sendMsg({type:"QP_DESKTOP", action});
-  if (result.ok) connected = result.enabled;
+  if (result.ok) {
+    connected = result.enabled;
+    desktopAutoTabs.checked = Boolean(result.autoTabs);
+  }
   desktopStatus.textContent = result.error || result.message;
   connect.textContent = connected ? "暂停自动同步" : "启用自动同步";
   connect.disabled = false;
+  desktopAutoTabs.disabled = false;
   refresh.disabled = !connected;
 }
 connect.onclick = () => desktopAction(connected ? "disable" : "enable");
 refresh.onclick = () => desktopAction("refresh");
+desktopAutoTabs.onchange = () => desktopAction(desktopAutoTabs.checked ? "enable_auto_tabs" : "disable_auto_tabs");
 chrome.storage.onChanged.addListener(changes => {
   if (changes.qpDesktopMessage) desktopStatus.textContent = changes.qpDesktopMessage.newValue;
 });
@@ -206,6 +223,7 @@ async function hydrate() {
   }
 
   const { config, state, activeSource } = res;
+  document.getElementById("agyWeb").hidden = !isAgyWeb(res.activeUrl);
   els.serverUrlInput.value = config.serverUrl || "http://localhost:3000";
   els.apiKeyInput.value = config.apiKey || "";
   els.accountKeyInput.value = config.accountKey || "";

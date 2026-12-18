@@ -198,6 +198,8 @@ pub struct LocalState {
     pub settings: LocalSettings,
     #[serde(default)]
     pub active_agy_email: Option<String>,
+    #[serde(default, alias = "agyOtherVerified")]
+    pub agy_verified_history: std::collections::HashMap<String, (String, chrono::DateTime<Utc>)>,
     #[serde(default)]
     pub agy_verified_id: Option<String>,
     #[serde(default)]
@@ -220,6 +222,7 @@ impl Default for LocalState {
             accounts: Vec::new(),
             settings: LocalSettings::default(),
             active_agy_email: None,
+            agy_verified_history: Default::default(),
             agy_verified_id: None,
             pending_agy_snapshot: None,
             last_ingested_inbox_digest: None,
@@ -227,6 +230,15 @@ impl Default for LocalState {
             last_cloud_sync_error: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -253,6 +265,14 @@ pub struct LocalConfig {
     #[serde(default)]
     pub agy_binding_confirmed: bool,
     #[serde(default)]
+    pub selected_account_id: Option<String>,
+    #[serde(default)]
+    pub window_bounds: Option<WindowBounds>,
+    #[serde(default)]
+    pub agy_login_no_browser: bool,
+    #[serde(default)]
+    pub chrome_profile_bindings: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     pub cloud_sync_url: String,
     #[serde(default)]
     pub cloud_sync_api_key: String,
@@ -273,6 +293,10 @@ impl Default for LocalConfig {
             tray_show_remaining: true,
             agy_bound_account_id: None,
             agy_binding_confirmed: false,
+            selected_account_id: None,
+            window_bounds: None,
+            agy_login_no_browser: false,
+            chrome_profile_bindings: std::collections::BTreeMap::new(),
             cloud_sync_url: String::new(),
             cloud_sync_api_key: String::new(),
             cloud_sync_api_key_set: false,
@@ -296,6 +320,31 @@ impl LocalConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        self.selected_account_id = self
+            .selected_account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.window_bounds = self.window_bounds.map(|b| WindowBounds {
+            x: b.x,
+            y: b.y,
+            width: b.width.clamp(380, 3840),
+            height: b.height.clamp(360, 2160),
+        });
+        self.chrome_profile_bindings = self
+            .chrome_profile_bindings
+            .iter()
+            .filter_map(|(k, v)| {
+                let account_id = k.trim();
+                let dir = v.trim();
+                if !account_id.is_empty() && crate::accounts::is_valid_chrome_profile_dir(dir) {
+                    Some((account_id.to_string(), dir.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect();
         self.cloud_sync_url = self.cloud_sync_url.trim().to_string();
         self.cloud_sync_api_key = self.cloud_sync_api_key.trim().to_string();
         self.cloud_sync_api_key_set = !self.cloud_sync_api_key.is_empty();
@@ -307,11 +356,17 @@ impl LocalConfig {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBridgeStatus {
     pub verified_google_ids: Vec<String>,
+    pub agy_verified_ids: Vec<String>,
+    pub agy_checked_at: std::collections::HashMap<String, chrono::DateTime<Utc>>,
     pub agy_verified_id: Option<String>,
     pub agy_polling: bool,
+    pub agy_login_busy: bool,
+    pub agy_login_no_browser: bool,
+    pub agy_login_url: Option<String>,
     pub agy_poll_error: Option<String>,
     pub chrome_notices: std::collections::HashMap<String, String>,
     pub chrome_connected: bool,
+    pub chrome_profile_bindings: std::collections::BTreeMap<String, String>,
     pub last_gemini_web_id: Option<String>,
     pub collector_error: Option<String>,
     pub local_profile_ids: Vec<String>,
@@ -396,6 +451,9 @@ pub struct DesktopConfigPatch {
     pub tray_show_remaining: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub agy_bound_account_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub selected_account_id: Option<Option<String>>,
+    pub agy_login_no_browser: Option<bool>,
     pub cloud_sync_url: Option<String>,
     pub cloud_sync_api_key: Option<String>,
 }

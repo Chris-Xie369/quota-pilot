@@ -131,11 +131,13 @@ export function HudAccountRow({
   );
   const benefits = filterAccountPoolsForHudTab(account.pools,"benefits");
   const agCurrent = bridgeStatus?.agyVerifiedId === account.id;
-  const agTime = account.pools.filter(p => p.category==="antigravity" && p.lastUpdatedBy==="api")
-    .reduce((t,p)=>Math.max(t,Date.parse(p.updatedAt)||0),0);
-  const agAge = agTime ? formatSyncAgo(new Date(agTime).toISOString(),now) : null;
-  const agNote = agCurrent ? "本机 CLI" + (agAge ? " · "+agAge : "")
-    : agAge ? "上次记录 · "+agAge : "此账号未登录本机 CLI";
+  const agPools = account.pools.filter(p => p.category === "antigravity");
+  const agTime = Date.parse(bridgeStatus?.agyCheckedAt?.[account.id] ?? "") ||
+    agPools.filter(p => p.lastUpdatedBy === "api").reduce((t, p) => Math.max(t, Date.parse(p.updatedAt) || 0), 0);
+  const agAge = agTime ? formatSyncAgo(new Date(agTime).toISOString(), now) : null;
+  const agSource = agCurrent ? "本机 CLI" : agAge ? "历史" : "尚未核对本机 CLI";
+  const agNote = agSource + (agAge ? " · " + agAge : "") +
+    (agPools.some(p => p.lastUpdatedBy === "auto_reset") ? " · 含自动复位" : "");
   const ringMetrics = React.useMemo(
     () => computeAccountRingMetrics({ ...account, pools: visibleBars }, now),
     [account, visibleBars, now],

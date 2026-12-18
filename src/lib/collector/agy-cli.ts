@@ -89,10 +89,12 @@ interface AgyUsageJson {
 }
 
 interface AgyCreditsJson {
+  email?: string;
   status?: string;
   command?: {
     name?: string;
     data?: {
+      email?: string;
       remaining_credits?: number;
     };
   };
@@ -152,12 +154,15 @@ function mapBucketIdToPoolMeta(bucketId: string | undefined): {
   }
 }
 
-export function parseAgyUsageOutput(rawJson: string): {
+export function parseAgyUsageOutput(rawJson: string) {
+  return parseUsage(JSON.parse(rawJson));
+}
+
+function parseUsage(parsed: AgyUsageJson): {
   email?: string;
   pools: SyncBatchPoolInput[];
   summaryParts: string[];
 } {
-  const parsed = JSON.parse(rawJson) as AgyUsageJson;
   const emails = [parsed.email, parsed.command?.data?.email]
     .map(value => value?.trim().toLowerCase()).filter((v): v is string => !!v);
   if (new Set(emails).size > 1 || emails.some(e => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))) {
@@ -198,94 +203,90 @@ export function parseAgyUsageOutput(rawJson: string): {
   return { pools, summaryParts, email: emails[0] };
 }
 
-export function parseAgyCreditsOutput(
-  rawJson: string,
-): { remainingCredits: number } | null {
+export function agyIdentity(status: string) {
+  const match = /^Signed in as ([^\s@]+@[^\s@]+\.[^\s@]+)(?:\s+\(.+\)\.?)?$/i.exec(status.trim());
+  if (!match) throw new Error("未识别登录邮箱");
+  return match[1]!.toLowerCase();
+}
+
+export function verifiedAgyUsage(before: string, usage: string, after: string, expected?: string) {
+  const email = agyIdentity(before);
+  if (agyIdentity(after) !== email || (expected !== undefined && expected.trim().toLowerCase() !== email)) {
+    throw new Error("账号已切换或不符合预期");
+  }
+  const raw = JSON.parse(usage) as AgyUsageJson;
+  if (raw?.status !== "SUCCESS" || raw.command?.name !== "usage") {
+    throw new Error("用量查询失败");
+  }
+  const parsed = parseUsage(raw);
+  if (!parsed.pools.length || (parsed.email && parsed.email !== email)) {
+    throw new Error("额度为空或账号冲突");
+  }
+  return { ...parsed, email };
+}
+
+export function parseAgyCreditsOutput(rawJson: string, expected?: string) {
+  let parsed: AgyCreditsJson;
   try {
-    const parsed = JSON.parse(rawJson) as AgyCreditsJson;
-    const credits = parsed.command?.data?.remaining_credits;
-    if (typeof credits === "number" && Number.isFinite(credits) && credits >= 0) {
-      return { remainingCredits: credits };
-    }
-    return null;
+    parsed = JSON.parse(rawJson);
   } catch {
     return null;
   }
+  if (parsed?.status !== "SUCCESS" || parsed.command?.name !== "credits") return null;
+  for (const owner of [parsed.email, parsed.command.data?.email]) {
+    if (expected && owner != null && owner.trim().toLowerCase() !== expected) {
+      throw new Error("积分与查询账号不符");
+    }
+  }
+  const credits = parsed.command.data?.remaining_credits;
+  return typeof credits === "number" && Number.isFinite(credits) && credits >= 0
+    ? { remainingCredits: credits } : null;
 }
 
-export async function collectLocalAgyQuotas(agyPath: string): Promise<{
-  ok: boolean;
-  pools: SyncBatchPoolInput[];
-  summary: string;
-  email?: string;
-  error?: string;
-}> {
+export async function collectLocalAgyQuotas(agyPath: string) {
+  const query = async (args: string[]) => {
+    const { stdout } = await execFileAsync(agyPath, args, {
+      timeout: 15_000, windowsHide: true, maxBuffer: 1024 * 1024,
+    });
+    return stdout;
+  };
   try {
-    const { stdout: usageOut } = await execFileAsync(
-      agyPath,
-      ["usage", "--json"],
-      {
-        timeout: 15_000,
-        windowsHide: true,
-        maxBuffer: 1024 * 1024,
-      },
-    );
-
-    const { pools, summaryParts, email } = parseAgyUsageOutput(usageOut);
-    if (pools.length === 0) {
-      return {
-        ok: false,
-        pools: [],
-        summary: "",
-        error: "agy usage --json 未返回有效的 Antigravity 配额分组（请先确认本机 Antigravity 已登录）",
-      };
-    }
-
-    try {
-      const { stdout: creditsOut } = await execFileAsync(
-        agyPath,
-        ["-p", "/credits", "--output-format", "json"],
-        {
-          timeout: 15_000,
-          windowsHide: true,
-          maxBuffer: 1024 * 1024,
-        },
-      );
-      const credits = parseAgyCreditsOutput(creditsOut);
-      if (credits && credits.remainingCredits >= 0) {
-        pools.push({
-          poolKey: "ag_ai_credits",
-          category: "credits",
-          layer: "optional",
-          name: "Antigravity AI Credits",
-          mode: "numeric",
-          remainingValue: credits.remainingCredits,
-          unit: "Credits",
-          quickStep: 50,
-          quickStepSecondary: 100,
-          resetType: "manual",
-        });
-        summaryParts.push(`AI Credits ${credits.remainingCredits}`);
-      }
-    } catch {
-      // AI credits lookup is optional; ignore non-fatal errors
+    const before = await query(["login", "--status"]);
+    agyIdentity(before);
+    const usage = await query(["usage", "--json"]);
+    // A missing optional credit balance is safe. A conflicting identity is not.
+    const creditsOut = await query(["-p", "/credits", "--output-format", "json"]).catch(() => null);
+    const after = await query(["login", "--status"]);
+    const { pools, summaryParts, email } = verifiedAgyUsage(before, usage, after);
+    const credits = creditsOut && parseAgyCreditsOutput(creditsOut, email);
+    if (credits) {
+      pools.push({
+        poolKey: "ag_ai_credits",
+        category: "credits",
+        layer: "optional",
+        name: "Antigravity AI Credits",
+        mode: "numeric",
+        remainingValue: credits.remainingCredits,
+        unit: "Credits",
+        quickStep: 50,
+        quickStepSecondary: 100,
+        resetType: "manual",
+      });
+      summaryParts.push(`AI Credits ${credits.remainingCredits}`);
     }
 
     return {
-      ok: true,
+      ok: true as const,
       email,
       pools,
       summary: summaryParts.join(" · "),
     };
-  } catch (err) {
+  } catch {
     return {
-      ok: false,
+      ok: false as const,
       pools: [],
       summary: "",
-      error:
-        err instanceof Error
-          ? `调用 agy usage 失败：${err.message}`
-          : "调用 agy CLI 失败",
+      error: "无法核对本机 Antigravity 账号和额度，已保留上次记录。请检查 CLI 登录状态后重试。",
     };
   }
 }

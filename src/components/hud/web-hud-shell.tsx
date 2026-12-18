@@ -610,7 +610,7 @@ export function WebHudShell({ initialData }: WebHudShellProps) {
       className="min-h-screen w-full px-2 py-2 sm:px-4 sm:py-6"
       style={{ backgroundColor: "var(--qp-bg)" }}
     >
-      <div className="mx-auto w-full max-w-[540px]">
+      <div className="mx-auto w-full max-w-[520px]">
         <RadarTelemetryHud
           data={hudData}
           adapter={adapter}

@@ -3,12 +3,18 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{
-    AppHandle, LogicalSize, Manager, PhysicalPosition, Rect, Runtime, WebviewWindow,
+    AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect, Runtime, WebviewWindow,
 };
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
+use crate::models::WindowBounds;
 use crate::AppState;
+
+pub const DEFAULT_WINDOW_WIDTH: u32 = 460;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 540;
+pub const MIN_WINDOW_WIDTH: u32 = 380;
+pub const MIN_WINDOW_HEIGHT: u32 = 360;
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -155,11 +161,125 @@ pub fn position_popover<R: Runtime>(window: &WebviewWindow<R>, tray_rect: Option
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
-pub fn show_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
+pub fn resolve_restored_window_bounds(
+    saved: Option<WindowBounds>,
+    monitors: &[WorkAreaRect],
+    primary_work_area: WorkAreaRect,
+    default_size: (u32, u32),
+) -> WindowBounds {
+    let clamp_to_wa = |x: i32, y: i32, width: u32, height: u32, wa: WorkAreaRect| -> WindowBounds {
+        let max_w = (wa.width - 16).max(1) as u32;
+        let max_h = (wa.height - 16).max(1) as u32;
+        let w = width.clamp(MIN_WINDOW_WIDTH.min(max_w), max_w);
+        let h = height.clamp(MIN_WINDOW_HEIGHT.min(max_h), max_h);
+        let min_x = wa.x;
+        let max_x = (wa.x + wa.width - w as i32).max(min_x);
+        let min_y = wa.y;
+        let max_y = (wa.y + wa.height - h as i32).max(min_y);
+        WindowBounds {
+            x: x.clamp(min_x, max_x),
+            y: y.clamp(min_y, max_y),
+            width: w,
+            height: h,
+        }
+    };
+
+    if let Some(bounds) = saved {
+        let title_h = 44.min(bounds.height as i32).max(1);
+        let right = bounds.x.saturating_add(bounds.width as i32);
+        let title_bottom = bounds.y.saturating_add(title_h);
+        if let Some(matched_wa) = monitors.iter().copied().find(|wa| {
+            let wa_right = wa.x.saturating_add(wa.width);
+            let wa_bottom = wa.y.saturating_add(wa.height);
+            let overlap_w = right.min(wa_right) - bounds.x.max(wa.x);
+            let overlap_h = title_bottom.min(wa_bottom) - bounds.y.max(wa.y);
+            overlap_w >= 60 && overlap_h >= 24
+        }) {
+            return clamp_to_wa(
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+                matched_wa,
+            );
+        }
+    }
+
+    let max_w = (primary_work_area.width - 16).max(1) as u32;
+    let max_h = (primary_work_area.height - 16).max(1) as u32;
+    let w = default_size.0.clamp(MIN_WINDOW_WIDTH.min(max_w), max_w);
+    let h = default_size.1.clamp(MIN_WINDOW_HEIGHT.min(max_h), max_h);
+    let centered_x = primary_work_area.x + (primary_work_area.width - w as i32) / 2;
+    let centered_y = primary_work_area.y + (primary_work_area.height - h as i32) / 2;
+    WindowBounds {
+        x: centered_x,
+        y: centered_y,
+        width: w,
+        height: h,
+    }
+}
+
+pub fn initialize_window_bounds<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let saved = app.try_state::<AppState>().and_then(|state| {
+        state
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.config.window_bounds)
+    });
+    let primary = window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.current_monitor().ok().flatten());
+    let Some(primary_mon) = primary else {
+        return;
+    };
+    let scale = primary_mon.scale_factor();
+    let pwa = primary_mon.work_area();
+    let primary_wa = WorkAreaRect {
+        x: pwa.position.x,
+        y: pwa.position.y,
+        width: pwa.size.width as i32,
+        height: pwa.size.height as i32,
+    };
+    let monitors: Vec<WorkAreaRect> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let wa = m.work_area();
+            WorkAreaRect {
+                x: wa.position.x,
+                y: wa.position.y,
+                width: wa.size.width as i32,
+                height: wa.size.height as i32,
+            }
+        })
+        .collect();
+    let default_size = (
+        ((DEFAULT_WINDOW_WIDTH as f64) * scale).round().max(1.0) as u32,
+        ((DEFAULT_WINDOW_HEIGHT as f64) * scale).round().max(1.0) as u32,
+    );
+    let target = resolve_restored_window_bounds(saved, &monitors, primary_wa, default_size);
+    let _ = window.set_size(PhysicalSize::new(target.width, target.height));
+    let _ = window.set_position(PhysicalPosition::new(target.x, target.y));
+    if let Some(state) = app.try_state::<AppState>() {
+        state.window_initialized.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn show_popover<R: Runtime>(app: &AppHandle<R>, _tray_rect: Option<Rect>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     if let Some(state) = app.try_state::<AppState>() {
+        if !state.window_initialized.load(Ordering::Relaxed) {
+            initialize_window_bounds(app);
+        }
         state.last_shown_ms.store(now_millis(), Ordering::Relaxed);
         state.last_blur_hidden_ms.store(0, Ordering::Relaxed);
 
@@ -179,10 +299,13 @@ pub fn show_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
             crate::broadcast_snapshot(app, &snap);
         }
     }
-    position_popover(&window, tray_rect);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        crate::agy_poll::check_switch(&handle, crate::agy_poll::Probe::Open).await;
+    });
 }
 
 pub fn hide_popover<R: Runtime>(app: &AppHandle<R>) {
@@ -194,50 +317,86 @@ pub fn hide_popover<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+pub fn minimize_window<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.minimize();
+    }
+}
+
+pub fn capture_and_save_window_bounds<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    if pos.x <= -10000
+        || pos.y <= -10000
+        || size.width < MIN_WINDOW_WIDTH
+        || size.height < MIN_WINDOW_HEIGHT
+    {
+        return;
+    }
+    let bounds = WindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+    };
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut store) = state.store.lock() {
+            let _ = store.save_window_bounds(bounds);
+        }
+    }
+}
+
 pub fn toggle_popover<R: Runtime>(app: &AppHandle<R>, tray_rect: Option<Rect>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     let visible = window.is_visible().unwrap_or(false);
-    if visible {
+    let minimized = window.is_minimized().unwrap_or(false);
+    if !visible || minimized {
+        show_popover(app, tray_rect);
+        return;
+    }
+
+    let focused = window.is_focused().unwrap_or(false);
+    let recently_blurred = tray_rect.is_some()
+        && app
+            .try_state::<AppState>()
+            .map(|state| {
+                let last_blur_ms = state.last_blur_hidden_ms.load(Ordering::Relaxed);
+                should_suppress_tray_reshow(now_millis(), last_blur_ms, TRAY_BLUR_DEBOUNCE_MS)
+            })
+            .unwrap_or(false);
+
+    if focused || recently_blurred {
         hide_popover(app);
     } else {
-        if tray_rect.is_some() {
-            if let Some(state) = app.try_state::<AppState>() {
-                let last_blur_ms = state.last_blur_hidden_ms.load(Ordering::Relaxed);
-                if should_suppress_tray_reshow(now_millis(), last_blur_ms, TRAY_BLUR_DEBOUNCE_MS) {
-                    state.last_blur_hidden_ms.store(0, Ordering::Relaxed);
-                    return;
-                }
-            }
-        }
         show_popover(app, tray_rect);
     }
 }
 
 pub fn handle_focus_lost<R: Runtime>(app: &AppHandle<R>) {
-    let Some(state) = app.try_state::<AppState>() else {
-        return;
-    };
-    if state.pinned.load(Ordering::Relaxed) {
-        return;
+    if let Some(state) = app.try_state::<AppState>() {
+        state
+            .last_blur_hidden_ms
+            .store(now_millis().max(1), Ordering::Relaxed);
     }
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    if !window.is_visible().unwrap_or(false) {
-        return;
+}
+
+pub fn handle_focus_gained<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.last_blur_hidden_ms.store(0, Ordering::Relaxed);
     }
-    let now = now_millis();
-    let elapsed = now.saturating_sub(state.last_shown_ms.load(Ordering::Relaxed));
-    if elapsed < 250 {
-        return;
-    }
-    // Record blur-hide timestamp so a tray MouseDown->Focused(false) doesn't immediately reopen on MouseUp
-    state
-        .last_blur_hidden_ms
-        .store(now.max(1), Ordering::Relaxed);
-    let _ = window.hide();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        crate::agy_poll::check_switch(&handle, crate::agy_poll::Probe::Open).await;
+    });
 }
 
 pub fn resize_popover<R: Runtime>(app: &AppHandle<R>, width: f64, height: f64) {
@@ -401,9 +560,11 @@ pub fn compute_resized_popover_position(
 mod tests {
     use super::{
         compute_resized_popover_position, normalize_shortcut_str, parse_hotkey,
-        select_monitor_index_for_point, select_monitor_index_for_rect, should_suppress_tray_reshow,
-        MonitorGeometry, WindowRect, WorkAreaRect, TRAY_BLUR_DEBOUNCE_MS,
+        resolve_restored_window_bounds, select_monitor_index_for_point,
+        select_monitor_index_for_rect, should_suppress_tray_reshow, MonitorGeometry, WindowRect,
+        WorkAreaRect, TRAY_BLUR_DEBOUNCE_MS,
     };
+    use crate::models::WindowBounds;
     use tauri::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Rect, Size};
 
     #[test]
@@ -649,5 +810,89 @@ mod tests {
             compute_resized_popover_position(low_top_initial, 500, 520, short_top_wa),
             (928, 53)
         );
+    }
+
+    #[test]
+    fn test_resolve_restored_window_bounds_centers_when_missing_or_disconnected() {
+        let primary = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let monitors = [primary];
+
+        let centered = resolve_restored_window_bounds(None, &monitors, primary, (460, 540));
+        assert_eq!(
+            centered,
+            WindowBounds {
+                x: 730,
+                y: 250,
+                width: 460,
+                height: 540,
+            }
+        );
+
+        let disconnected = Some(WindowBounds {
+            x: 2400,
+            y: 120,
+            width: 500,
+            height: 600,
+        });
+        assert_eq!(
+            resolve_restored_window_bounds(disconnected, &monitors, primary, (460, 540)),
+            centered
+        );
+    }
+
+    #[test]
+    fn test_resolve_restored_window_bounds_restores_and_clamps_valid_monitor() {
+        let primary = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let secondary = WorkAreaRect {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let monitors = [primary, secondary];
+
+        let saved_on_secondary = Some(WindowBounds {
+            x: 2100,
+            y: 180,
+            width: 520,
+            height: 620,
+        });
+        assert_eq!(
+            resolve_restored_window_bounds(saved_on_secondary, &monitors, primary, (460, 540)),
+            WindowBounds {
+                x: 2100,
+                y: 180,
+                width: 520,
+                height: 620,
+            }
+        );
+
+        let tiny_screen = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 480,
+        };
+        let oversized = Some(WindowBounds {
+            x: 700,
+            y: 200,
+            width: 900,
+            height: 700,
+        });
+        let clamped = resolve_restored_window_bounds(oversized, &[tiny_screen], tiny_screen, (460, 540));
+        assert_eq!(clamped.width, 784);
+        assert_eq!(clamped.height, 464);
+        assert_eq!(clamped.x, 16);
+        assert_eq!(clamped.y, 16);
     }
 }

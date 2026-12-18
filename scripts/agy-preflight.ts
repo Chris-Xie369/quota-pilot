@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
-import { detectAgyCli } from "../src/lib/collector/agy-cli";
+import { agyIdentity, detectAgyCli } from "../src/lib/collector/agy-cli";
 import {
   probeCommand, summarizeProbes, verifiedAgyBatch, type ProbeTarget,
 } from "../src/lib/collector/agy-probe";
@@ -16,6 +16,7 @@ async function probe(target: ProbeTarget) {
   };
   const version = await query("version");
   const before = await query("identity");
+  agyIdentity(before);
   const usage = await query("usage");
   const after = await query("identity");
   const batch = verifiedAgyBatch(before, usage, after);
@@ -29,10 +30,12 @@ async function probe(target: ProbeTarget) {
 async function main() {
   const { agyPath } = detectAgyCli();
   const names = process.argv.slice(2);
+  const repeat = names[0] === "--repeat";
+  if (repeat) names.shift();
   for (const wsl of names) probeCommand({ wsl }, "version");
   if (names.length && process.platform !== "win32") throw new Error("Windows only");
   const targets = ["local", ...names];
-  const results = await Promise.all(targets.map(async (name, i) => {
+  const round = () => Promise.all(targets.map(async (name, i) => {
     try {
       if (!i && !agyPath) throw new Error("no CLI");
       const result = await probe(i ? { wsl: name } : { local: agyPath! });
@@ -42,8 +45,17 @@ async function main() {
       return { environment: name, accountFingerprint: null, error: "请检查环境、CLI、登录或用量" };
     }
   }));
-  const summary = summarizeProbes(results.map(r => r.accountFingerprint));
-  console.log(JSON.stringify({ results, ...summary }, null, 2));
+  const first = repeat ? await round() : undefined;
+  const results = await round();
+  const summary = summarizeProbes(
+    results.map(r => r.accountFingerprint),
+    first?.map(r => r.accountFingerprint),
+  );
+  const changed = first && results.flatMap((r, i) => {
+    const initial = first[i].accountFingerprint;
+    return initial && r.accountFingerprint && initial !== r.accountFingerprint ? [r.environment] : [];
+  });
+  console.log(JSON.stringify({ first, results, changed, ...summary }, null, 2));
   if (!summary.complete) process.exitCode = 1;
 }
 

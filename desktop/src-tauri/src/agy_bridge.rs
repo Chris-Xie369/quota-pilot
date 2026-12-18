@@ -360,11 +360,13 @@ struct AgyUsageData {
 
 #[derive(Debug, Deserialize)]
 struct AgyUsageCommand {
+    name: Option<String>,
     data: Option<AgyUsageData>,
 }
 
 #[derive(Debug, Deserialize)]
 struct AgyUsageRoot {
+    status: Option<String>,
     email: Option<String>,
     command: Option<AgyUsageCommand>,
 }
@@ -381,6 +383,12 @@ fn parse_agy_usage_report(raw: &str) -> Result<(Option<String>, Vec<BatchPoolInp
 
     let parsed: AgyUsageRoot =
         serde_json::from_str(trimmed).map_err(|e| format!("invalid agy usage JSON: {}", e))?;
+    // Older hook reports can omit these fields. Never accept an explicit failure.
+    if parsed.status.as_deref().is_some_and(|s| s != "SUCCESS")
+        || parsed.command.as_ref().and_then(|c| c.name.as_deref()).is_some_and(|n| n != "usage")
+    {
+        return Err("Antigravity 用量查询失败".into());
+    }
     let data = parsed.command.and_then(|c| c.data);
     let mut email = None;
     for raw_email in [parsed.email.as_ref(), data.as_ref().and_then(|d| d.email.as_ref())].into_iter().flatten() {
@@ -413,33 +421,154 @@ fn parse_agy_usage_report(raw: &str) -> Result<(Option<String>, Vec<BatchPoolInp
     Ok((email, ordered.into_iter().map(|(_, p)| p).collect()))
 }
 
-pub(crate) fn verified_poll(before:&str,usage:&str,credits:Option<&str>,after:&str)->Result<AgyInboxPayload,String>{
-    fn identity(s:&str)->Option<String>{
-        let email=s.trim().strip_prefix("Signed in as ")?.split_whitespace().next()?.to_ascii_lowercase();
-        crate::accounts::valid_email(&email).then_some(email)
+// Only verified_poll can construct a report. Origin belongs to the caller, not the JSON.
+pub(crate) struct VerifiedPoll(AgyInboxPayload);
+
+pub(crate) enum PollOrigin<'a> {
+    Local(&'a mut LocalConfig),
+    // Reserved for independently authorized collectors. No background transport yet.
+    #[cfg_attr(not(test), expect(dead_code, reason = "secondary polling is not connected yet"))]
+    Other {
+        expected_email: &'a str,
+    },
+}
+
+pub(crate) fn ingest_poll(
+    state: &mut LocalState,
+    origin: PollOrigin<'_>,
+    report: VerifiedPoll,
+    now: DateTime<Utc>,
+) -> Result<IngestOutcome, String> {
+    let inbox = report.0;
+    let expected = match origin {
+        PollOrigin::Local(config) => return Ok(ingest_inbox_into_state(state, config, &inbox, now)),
+        PollOrigin::Other { expected_email } => expected_email.trim(),
+    };
+    let email = inbox.email.as_deref().ok_or("缺少 Antigravity 身份")?;
+    if !email.eq_ignore_ascii_case(expected) {
+        return Err("Antigravity 来源与预期账号不符".into());
     }
-    let email=identity(before).ok_or("无法确认 Antigravity 登录邮箱")?;
-    let (reported,mut pools)=parse_agy_usage_report(usage)?;
-    if identity(after).as_ref()!=Some(&email) || reported.as_ref().is_some_and(|s|s!=&email) {
+    let captured =
+        DateTime::parse_from_rfc3339(&inbox.captured_at).map_err(|_| "无效的采集时间")?.with_timezone(&Utc);
+    if captured > now {
+        return Err("Antigravity 采集时间异常".into());
+    }
+    let mut outcome = IngestOutcome {
+        state_changed: false,
+        config_changed: false,
+        updated_account_id: None,
+        active_email: state.active_agy_email.clone(),
+        pending_stored: false,
+    };
+    let mut target = None;
+    for account in &state.accounts {
+        let mut identities = [account.account_key.as_deref(), account.email_hint.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| s.contains('@'));
+        if !identities.clone().any(|s| s.eq_ignore_ascii_case(email)) {
+            continue;
+        }
+        if target.is_some() || identities.any(|s| !s.eq_ignore_ascii_case(email)) {
+            return Err("Antigravity 账号信息冲突".into());
+        }
+        target = Some(account);
+    }
+    if let Some(account) = target {
+        if state.agy_verified_history.get(&account.id).is_some_and(|(who, at)| who == email && *at >= captured)
+        {
+            return Ok(outcome);
+        }
+        for pool in &account.pools {
+            if let Some(next) = inbox.pools.iter().find(|p| p.pool_key == pool.pool_key) {
+                if next.category.as_deref() != Some(pool.category.as_str()) {
+                    return Err("Antigravity 额度类型冲突".into());
+                }
+                if DateTime::parse_from_rfc3339(&pool.updated_at).is_ok_and(|at| at > captured) {
+                    return Ok(outcome);
+                }
+            }
+        }
+    }
+    let id = target.map(|a| a.id.clone());
+    let batch = BatchSyncInput {
+        account_key: email.to_owned(),
+        source: Some("agy_cli".into()),
+        account: target
+            .is_none()
+            .then(|| BatchAccountMetaInput { email_hint: Some(email.to_owned()), ..Default::default() }),
+        sync_status: None,
+        sync_error: None,
+        pools: inbox.pools,
+    };
+    let updated = apply_batch_sync_to_state(state, batch, id.as_deref(), captured)
+        .map_err(|_| "无法保存 Antigravity 额度")?;
+    state.agy_verified_history.insert(updated.id.clone(), (email.to_owned(), captured));
+    outcome.state_changed = true;
+    outcome.updated_account_id = Some(updated.id);
+    Ok(outcome)
+}
+
+pub(crate) fn identity(s: &str) -> Option<String> {
+    let email = s.trim().strip_prefix("Signed in as ")?.split_whitespace().next()?.to_ascii_lowercase();
+    crate::accounts::valid_email(&email).then_some(email)
+}
+
+/// Read-only companion for standalone checks. No app store, hooks or credit prompts.
+pub async fn preflight_usage(path: &Path) -> Result<AgyInboxPayload, String> {
+    use crate::agy_poll::query;
+    let before = query(path, &["login", "--status"]).await?;
+    identity(&before).ok_or("无法确认登录身份")?;
+    let usage = query(path, &["usage", "--json"]).await?;
+    let after = query(path, &["login", "--status"]).await?;
+    let raw: Value = serde_json::from_str(&usage).map_err(|_| "无效的用量报告")?;
+    if raw["status"] != "SUCCESS" || raw["command"]["name"] != "usage" {
+        return Err("用量查询失败".into());
+    }
+    Ok(verified_poll(&before, &usage, None, &after)?.0)
+}
+
+pub(crate) fn verified_poll(
+    before: &str,
+    usage: &str,
+    credits: Option<&str>,
+    after: &str,
+) -> Result<VerifiedPoll, String> {
+    let email = identity(before).ok_or("无法确认 Antigravity 登录邮箱")?;
+    let (reported, mut pools) = parse_agy_usage_report(usage)?;
+    if identity(after).as_ref() != Some(&email) || reported.as_ref().is_some_and(|s| s != &email) {
         return Err("查询期间 Antigravity 账号发生变化，未写入".into());
     }
-    if pools.is_empty(){return Err("Antigravity 未返回有效额度".into());}
-    if let Some(data)=credits.and_then(|s|serde_json::from_str::<Value>(s).ok()) {
-        if data["command"]["name"]=="credits" && data["status"]=="SUCCESS" {
-            if let Some(n)=data["command"]["data"]["remaining_credits"].as_f64().filter(|v|*v>=0.0){
-                let pool=serde_json::from_value(json!({
+    if pools.is_empty() {
+        return Err("Antigravity 未返回有效额度".into());
+    }
+    if let Some(data) = credits.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+        if data["command"]["name"] == "credits" && data["status"] == "SUCCESS" {
+            for who in [&data["email"], &data["command"]["data"]["email"]] {
+                if !who.is_null() && !who.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case(&email)) {
+                    return Err("Antigravity 积分与查询账号不符".into());
+                }
+            }
+            if let Some(n) = data["command"]["data"]["remaining_credits"].as_f64().filter(|v| *v >= 0.0) {
+                let pool = serde_json::from_value(json!({
                     "poolKey":"ag_ai_credits","name":"Antigravity 积分","mode":"numeric",
                     "category":"credits","layer":"optional","remainingValue":n,"unit":"Credits",
                     "resetType":"manual","quickStep":1
-                })).map_err(|_|"积分格式无效")?;
+                }))
+                .map_err(|_| "积分格式无效")?;
                 pools.push(pool);
             }
         }
     }
-    Ok(AgyInboxPayload{
-        email:Some(email),plan_tier:None,summary:build_summary_from_pools(&pools),
-        captured_at:Utc::now().to_rfc3339(),pools,source:Some("agy_cli".into()),
-    })
+    Ok(VerifiedPoll(AgyInboxPayload {
+        email: Some(email),
+        plan_tier: None,
+        summary: build_summary_from_pools(&pools),
+        captured_at: Utc::now().to_rfc3339(),
+        pools,
+        source: Some("agy_cli".into()),
+    }))
 }
 
 pub fn resolve_inbox_path(data_dir: &Path) -> PathBuf {
@@ -675,7 +804,7 @@ fn find_account_by_email<'a>(state: &'a LocalState, email: &str) -> Option<&'a L
 /// Route an incoming `AgyInboxPayload` into `state` & `config` while strictly preventing cross-account mixup:
 /// - With `email` (`statusLine`): creates/updates ONLY the exact matching account and binds `active_agy_email` + `agy_bound_account_id`.
 /// - Reports without email require an explicit user binding. Otherwise keep them pending.
-pub fn ingest_inbox_into_state(
+fn ingest_inbox_into_state(
     state: &mut LocalState,
     config: &mut LocalConfig,
     inbox: &AgyInboxPayload,
@@ -696,7 +825,7 @@ pub fn ingest_inbox_into_state(
         let existing_id = existing.as_ref().map(|a| a.id.clone());
         let batch = BatchSyncInput {
             account_key: email.clone(),
-            source: Some("statusline".to_string()),
+            source: inbox.source.clone(),
             account: Some(BatchAccountMetaInput {
                 default_name: Some(
                     email
@@ -718,6 +847,11 @@ pub fn ingest_inbox_into_state(
         if let Ok(updated) = apply_batch_sync_to_state(state, batch, existing_id.as_deref(), now) {
             state.active_agy_email = Some(email.clone());
             state.agy_verified_id = Some(updated.id.clone());
+            if !inbox.pools.is_empty() {
+                let at = DateTime::parse_from_rfc3339(&inbox.captured_at)
+                    .map(|t| t.with_timezone(&Utc).min(now)).unwrap_or(now);
+                state.agy_verified_history.insert(updated.id.clone(), (email.clone(), at));
+            }
             if prev_bound.as_ref() != Some(&updated.id) {
                 config.agy_binding_confirmed = false;
             }
@@ -1203,6 +1337,9 @@ pub fn ingest_inbox_file_into_store(
         return None;
     };
 
+    if !matches!(inbox.source.as_deref(), Some("statusline" | "stop_hook")) {
+        return None;
+    }
     let outcome = ingest_inbox_into_state(&mut store.state, &mut store.config, &inbox, now);
     let ingested_payload = outcome.updated_account_id.is_some() || outcome.pending_stored;
     if ingested_payload
@@ -1456,7 +1593,7 @@ pub fn get_agy_bridge_status(
         .pending_agy_snapshot
         .as_ref()
         .and_then(|s| s.summary.clone());
-    let active_email = store.state.active_agy_email.clone().or_else(|| {
+    let active_email = store.state.active_agy_email.clone().filter(|_| store.agy_poll_error.is_none()).or_else(|| {
         store
             .state
             .pending_agy_snapshot
@@ -1838,14 +1975,14 @@ mod tests {
         let raw=r#"{"command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.72}]}]}}}"#;
         let status="Signed in as User@example.org (Google OAuth).";
         let credit=r#"{"status":"SUCCESS","command":{"name":"credits","data":{"remaining_credits":0}}}"#;
-        let report=verified_poll(status,raw,Some(credit),status).unwrap();
+        let report=verified_poll(status,raw,Some(credit),status).unwrap().0;
         assert_eq!(report.email.as_deref(),Some("user@example.org"));
         assert_eq!(report.pools[0].percentage,Some(72.0));
         assert_eq!(report.pools[1].remaining_value,Some(0.0));
         assert!(verified_poll(status,raw,None,"Signed in as other@example.org (Google OAuth).").is_err());
         assert!(verified_poll("Signed out",raw,None,"Signed out").is_err());
         assert!(verified_poll(status,&raw.replacen("{",r#"{"email":"wrong@example.org","#,1),None,status).is_err());
-        assert_eq!(verified_poll(status,raw,Some("{}"),status).unwrap().pools.len(),1);
+        assert_eq!(verified_poll(status,raw,Some("{}"),status).unwrap().0.pools.len(),1);
     }
 
     #[test]
@@ -1869,6 +2006,173 @@ mod tests {
         assert_eq!(state.accounts[1].sync_status, "needs_login");
         assert_eq!(state.accounts[1].last_sync_error.as_deref(), Some("Google login expired"));
         assert_eq!(state.accounts[1].last_synced_at, None);
+    }
+
+    #[test]
+    fn failed_cli_response_cannot_refresh_an_old_quota() {
+        let login = "Signed in as b@example.org";
+        let stale = r#"{"status":"ERROR","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":1}]}]}}}"#;
+        assert!(verified_poll(login, stale, None, login).is_err());
+    }
+
+    #[test]
+    fn other_polls_cannot_take_over_local_state_or_reverse_a_later_zero() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 2, 0, 0).unwrap();
+        let mut state = LocalState::default();
+        let mut config = LocalConfig::default();
+        let mut b = sample_account("b", "b@example.org", 75.0);
+        b.account_key = Some("account:b".into());
+        b.plan_tier = "Custom".into();
+        b.monthly_cost = Some(12.0);
+        b.billing_day = Some(9);
+        b.sync_status = "needs_login".into();
+        b.last_sync_error = Some("expired".into());
+        let mut web = sample_agy_pool("b", 81.0);
+        web.id = "web".into();
+        web.pool_key = "gemini_web".into();
+        web.category = "gemini".into();
+        b.pools.push(web.clone());
+        state.accounts = vec![sample_account("a", "a@example.org", 52.0), b.clone()];
+        let local_login = "Signed in as a@example.org";
+        let local = verified_poll(local_login,
+            r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.52}]}]}}}"#,
+            None, local_login).unwrap();
+        ingest_poll(&mut state, PollOrigin::Local(&mut config), local, now).unwrap();
+        assert_eq!(state.agy_verified_id.as_deref(), Some("a"));
+        assert_eq!(config.agy_bound_account_id.as_deref(), Some("a"));
+        state.last_gemini_web_id = Some("b".into());
+        config.agy_binding_confirmed = true;
+        state.pending_agy_snapshot =
+            Some(parse_statusline_payload(r#"{"quota":{"gemini-5h":{"remaining_fraction":0.44}}}"#).unwrap());
+        let initial = state.clone();
+        let initial_config = config.clone();
+
+        let submit = |state: &mut LocalState, expected: &str, who: &str, at: i64, value: f64| {
+            let login = format!("Signed in as {who}@example.org");
+            let raw = json!({"status":"SUCCESS","command":{"name":"usage","data":{
+                "groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":value}]}]
+            }}})
+            .to_string();
+            let mut report = verified_poll(&login, &raw, None, &login)?;
+            report.0.captured_at = (now + chrono::Duration::seconds(at)).to_rfc3339();
+            ingest_poll(
+                state,
+                PollOrigin::Other { expected_email: expected },
+                report,
+                now + chrono::Duration::seconds(60),
+            )
+        };
+        submit(&mut state, "c@example.org", "c", 10, 0.3).unwrap();
+        submit(&mut state, "B@example.org", "b", 20, 0.0).unwrap();
+        let saved = state.clone();
+        submit(&mut state, "b@example.org", "b", 20, 0.0).unwrap();
+        submit(&mut state, "b@example.org", "b", 15, 0.9).unwrap();
+        assert_eq!(state, saved);
+        assert!(submit(&mut state, "b@example.org", "a", 30, 0.8).is_err());
+        assert!(verified_poll("Signed out", "{}", None, "Signed out").is_err());
+        let raw = r#"{"command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0.2}]}]}}}"#;
+        let wrong = r#"{"status":"SUCCESS","command":{"name":"credits","data":{"email":"c@example.org","remaining_credits":0}}}"#;
+        assert!(verified_poll(local_login, raw, Some(wrong), local_login).is_err());
+        assert_eq!(state, saved);
+        submit(&mut state, "c@example.org", "c", 40, 0.6).unwrap();
+        assert_eq!(state.accounts.len(), 3);
+        assert_eq!(state.accounts[0], initial.accounts[0]);
+        let updated = &state.accounts[1];
+        assert_eq!(updated.account_key, b.account_key);
+        assert_eq!(updated.pools.len(), 2);
+        assert_eq!(updated.pools[0].percentage, Some(0.0));
+        assert_eq!(updated.pools[1], web);
+        assert_eq!(updated.plan_tier, b.plan_tier);
+        assert_eq!(updated.monthly_cost, b.monthly_cost);
+        assert_eq!(updated.billing_day, b.billing_day);
+        assert_eq!(updated.sync_status, b.sync_status);
+        assert_eq!(updated.last_synced_at, b.last_synced_at);
+        assert_eq!(updated.last_sync_error, b.last_sync_error);
+        assert_eq!(state.accounts[2].pools[0].percentage, Some(60.0));
+        assert_eq!(state.agy_verified_history.len(), 3);
+        assert_eq!(state.active_agy_email, initial.active_agy_email);
+        assert_eq!(state.agy_verified_id, initial.agy_verified_id);
+        assert_eq!(state.last_gemini_web_id, initial.last_gemini_web_id);
+        assert_eq!(state.pending_agy_snapshot, initial.pending_agy_snapshot);
+        assert_eq!(config, initial_config);
+    }
+
+    #[test]
+    fn local_switch_retains_verified_cards_and_never_relabels_on_failure() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let mut ids = Vec::new();
+        for (name, fraction) in [("a", 0.0), ("b", 0.6)] {
+            let login = format!("Signed in as {name}@example.org");
+            let usage = json!({"status":"SUCCESS","command":{"name":"usage","data":{
+                "groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":fraction}]}]
+            }}}).to_string();
+            let report = verified_poll(&login, &usage, None, &login).unwrap();
+            let outcome = ingest_poll(&mut store.state, PollOrigin::Local(&mut store.config), report, Utc::now()).unwrap();
+            ids.push(outcome.updated_account_id.unwrap());
+        }
+        store.save_atomic().unwrap();
+        let runtime = crate::cdp_collector::CollectorRuntime::new().snapshot_state();
+        let snap = build_snapshot(&mut store, &runtime, false, false).unwrap();
+        assert_eq!(snap.bridge_status.agy_verified_ids, ids);
+        assert_eq!(snap.bridge_status.agy_verified_id.as_ref(), Some(&ids[1]));
+        assert_eq!(snap.accounts[0].pools[0].percentage, Some(0.0));
+        let mut reloaded = AppStore::load_from_dir(dir.path()).unwrap();
+        assert!(reloaded.state.agy_verified_id.is_none());
+        assert!(reloaded.state.active_agy_email.is_none());
+        assert_eq!(snap.bridge_status.agy_checked_at.len(), 2);
+        reloaded.agy_poll_error = Some("offline".into());
+        let snap = build_snapshot(&mut reloaded, &runtime, false, false).unwrap();
+        assert_eq!(snap.bridge_status.agy_verified_ids, ids);
+        assert!(snap.bridge_status.agy_verified_id.is_none());
+        assert!(snap.bridge_status.agy_active_email.is_none());
+    }
+
+    #[test]
+    fn other_verification_survives_reload_without_marking_a_local_client() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let login = "Signed in as b@example.org";
+        let usage = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","remaining_fraction":0}]}]}}}"#;
+        let report = verified_poll(login, usage, None, login).unwrap();
+        let outcome = ingest_poll(
+            &mut store.state,
+            PollOrigin::Other { expected_email: "b@example.org" },
+            report,
+            Utc::now(),
+        )
+        .unwrap();
+        let id = outcome.updated_account_id.unwrap();
+        assert!(!outcome.config_changed);
+        store.save_atomic().unwrap();
+
+        let mut reloaded = AppStore::load_from_dir(dir.path()).unwrap();
+        reloaded.agy_poll_error = Some("offline".into());
+        let runtime = crate::cdp_collector::CollectorRuntime::new().snapshot_state();
+        let snapshot = build_snapshot(&mut reloaded, &runtime, false, false).unwrap();
+        assert_eq!(snapshot.bridge_status.agy_verified_ids, vec![id.clone()]);
+        assert!(snapshot.bridge_status.agy_verified_id.is_none());
+        assert!(snapshot.bridge_status.agy_active_email.is_none());
+        assert!(snapshot.bridge_status.agy_bound_account_id.is_none());
+        assert_eq!(snapshot.accounts[0].pools[0].percentage, Some(0.0));
+        reloaded.delete_account(&id).unwrap();
+        assert!(reloaded.state.agy_verified_history.is_empty());
+    }
+
+    #[test]
+    fn poll_payload_cannot_enter_through_the_local_hook_file() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let path = resolve_inbox_path(dir.path());
+        let mut payload = parse_statusline_payload(
+            r#"{"email":"b@example.org","quota":{"gemini-5h":{"remaining_fraction":0}}}"#,
+        )
+        .unwrap();
+        payload.source = Some("agy_cli".into());
+        write_atomic_json_fast(&path, &payload).unwrap();
+        let before = store.state.clone();
+        assert!(ingest_inbox_file_into_store(&path, &mut store, &InboxTracker::new(), Utc::now()).is_none());
+        assert_eq!(store.state, before);
     }
 
     #[test]

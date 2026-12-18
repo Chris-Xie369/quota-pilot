@@ -27,6 +27,7 @@ import {
   listChromeEmails,
   openChromeSource,
   bindPendingAgyAccount,
+  cancelAgyLogin,
   cleanupManualPools,
   connectGoogleAccount,
   deleteAccount,
@@ -36,6 +37,9 @@ import {
   hidePopover,
   importBackupJson,
   installAgyHooks,
+  listChromeProfiles,
+  minimizeDesktopWindow,
+  onAgyLoginUrl,
   onDesktopNotify,
   onStateUpdated,
   pullCloudSnapshotNow,
@@ -44,8 +48,11 @@ import {
   reloginGoogleAccount,
   renameAccount,
   reorderAccounts,
-  resizePopoverWindow,
+  setAccountChromeProfile,
   setWindowPinned,
+  startDesktopDragging,
+  submitAgyLoginCode,
+  triggerAgyLogin,
   uninstallAgyHooks,
   updateDesktopConfig,
   updatePoolManual,
@@ -74,6 +81,7 @@ function createFallbackSnapshot(): HudBridgeSnapshot {
       includeCloudBilling: false,
       trayShowRemaining: true,
       agyBoundAccountId: null,
+      selectedAccountId: null,
       cloudSyncUrl: "",
       cloudSyncApiKey: "",
       cloudSyncApiKeySet: false,
@@ -92,8 +100,12 @@ function createFallbackSnapshot(): HudBridgeSnapshot {
       includeCloudBilling: false,
       trayShowRemaining: true,
       agyHooksInstalled: false,
+      agyLoginBusy: false,
+      agyLoginNoBrowser: false,
+      agyLoginUrl: null,
       agyActiveEmail: null,
       agyBoundAccountId: null,
+      chromeProfileBindings: {},
       hasPendingAgySnapshot: false,
       pendingAgySummary: null,
       agyConflictWarning: null,
@@ -187,28 +199,16 @@ export function App() {
   const [now, setNow] = React.useState<Date>(() => new Date());
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [addRequest, setAddRequest] = React.useState(0);
-  const [detailOpen, setDetailOpen] = React.useState(false);
   const [nativeToast, setNativeToast] =
     React.useState<DesktopNotifyPayload | null>(null);
 
   const snapshotRef = React.useRef(snapshot);
-  const settingsOpenRef = React.useRef(settingsOpen);
-  const detailOpenRef = React.useRef(detailOpen);
   const pinnedRef = React.useRef(Boolean(snapshot.bridgeStatus.pinned));
-  const lastHeightRef = React.useRef<number>(415);
 
   React.useEffect(() => {
     snapshotRef.current = snapshot;
     pinnedRef.current = Boolean(snapshot.bridgeStatus.pinned);
   }, [snapshot]);
-
-  React.useEffect(() => {
-    settingsOpenRef.current = settingsOpen;
-  }, [settingsOpen]);
-
-  React.useEffect(() => {
-    detailOpenRef.current = detailOpen;
-  }, [detailOpen]);
 
   const applySnapshot = React.useCallback((next: HudBridgeSnapshot) => {
     setSnapshot(next);
@@ -222,6 +222,7 @@ export function App() {
     let mounted = true;
     let unlistenState: (() => void) | undefined;
     let unlistenNotify: (() => void) | undefined;
+    let unlistenLoginUrl: (() => void) | undefined;
 
     void getHudSnapshot()
       .then((initial) => {
@@ -256,10 +257,26 @@ export function App() {
       }
     });
 
+    void onAgyLoginUrl(({ url }) => {
+      if (!mounted || !url) return;
+      void navigator.clipboard?.writeText(url).catch(() => {});
+      setNativeToast({
+        kind: "info",
+        text: "已复制官方登录链接，请粘贴到目标 Chrome 窗口完成授权并填回授权码",
+      });
+    }).then((unlisten) => {
+      if (mounted) {
+        unlistenLoginUrl = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+
     return () => {
       mounted = false;
       unlistenState?.();
       unlistenNotify?.();
+      unlistenLoginUrl?.();
     };
   }, [applySnapshot]);
 
@@ -292,28 +309,6 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [applySnapshot]);
 
-  // Escape fallback: unpin if pinned, otherwise hide popover (only if HUD didn't consume Escape)
-  React.useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (settingsOpenRef.current || detailOpenRef.current) return;
-      if (pinnedRef.current) {
-        void setWindowPinned(false)
-          .then(applySnapshot)
-          .catch((err) => {
-            setNativeToast({
-              kind: "error",
-              text: err instanceof Error ? err.message : "取消置顶失败",
-            });
-          });
-      } else {
-        void hidePopover();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [applySnapshot]);
-
   const recommendations = React.useMemo(
     () => computeRecommendations(snapshot.accounts, snapshot.settings, now),
     [snapshot.accounts, snapshot.settings, now],
@@ -334,25 +329,6 @@ export function App() {
     }),
     [snapshot.accounts, snapshot.settings, snapshot.serverTime, recommendations, alerts],
   );
-
-  // Dynamically resize desktop popover within 360..=540 logical px
-  React.useEffect(() => {
-    const baseHeight =
-      182 + (alerts.length > 0 ? 34 : 0) + snapshot.accounts.length * 205;
-    const rawHeight = settingsOpen
-      ? 530
-      : detailOpen
-        ? baseHeight + 108
-        : snapshot.accounts.length === 0
-          ? 360
-          : baseHeight;
-    const clampedHeight = Math.max(360, Math.min(540, Math.round(rawHeight)));
-
-    if (clampedHeight !== lastHeightRef.current) {
-      lastHeightRef.current = clampedHeight;
-      void resizePopoverWindow(clampedHeight);
-    }
-  }, [snapshot.accounts.length, alerts.length, settingsOpen, detailOpen]);
 
   const adapter = React.useMemo<HudHostAdapter>(
     () => ({
@@ -500,6 +476,50 @@ export function App() {
         applySnapshot(next);
       },
 
+      onMinimizeWindow: async () => {
+        await minimizeDesktopWindow();
+      },
+
+      onCloseToTray: async () => {
+        await hidePopover();
+      },
+
+      onStartWindowDrag: async () => {
+        await startDesktopDragging();
+      },
+
+      onSelectAccount: async (accountId: string) => {
+        const next = await updateDesktopConfig({ selectedAccountId: accountId });
+        applySnapshot(next);
+      },
+
+      onTriggerAgyLogin: async (
+        targetEmail?: string | null,
+        accountId?: string | null,
+      ) => {
+        await triggerAgyLogin(targetEmail, accountId);
+      },
+
+      onSubmitAgyLoginCode: async (code: string) => {
+        await submitAgyLoginCode(code);
+      },
+
+      onCancelAgyLogin: async () => {
+        await cancelAgyLogin();
+      },
+
+      onListChromeProfiles: async () => {
+        return await listChromeProfiles();
+      },
+
+      onSetAccountChromeProfile: async (
+        accountId: string,
+        profileDir: string | null,
+      ) => {
+        const next = await setAccountChromeProfile(accountId, profileDir);
+        applySnapshot(next);
+      },
+
       onChangeTheme: (theme: HudThemeMode) => {
         setSnapshot((prev) => ({
           ...prev,
@@ -556,9 +576,9 @@ export function App() {
         adapter={adapter}
         bridgeStatus={snapshot.bridgeStatus}
         theme={snapshot.config.theme}
+        initialSelectedAccountId={snapshot.config.selectedAccountId ?? null}
         addRequest={addRequest}
         onSettingsOpenChange={setSettingsOpen}
-        onDetailOpenChange={setDetailOpen}
       />
 
       {nativeToast ? (

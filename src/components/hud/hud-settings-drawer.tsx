@@ -78,6 +78,9 @@ export function HudSettingsDrawer({
   const [trayShowRemaining, setTrayShowRemaining] = React.useState(
     bridgeStatus?.trayShowRemaining ?? true,
   );
+  const [agyLoginNoBrowser, setAgyLoginNoBrowser] = React.useState(
+    Boolean(bridgeStatus?.agyLoginNoBrowser),
+  );
 
   // AGY bind & Cloud Sync drafts
   const [selectedAgyAccountId, setSelectedAgyAccountId] = React.useState(
@@ -120,6 +123,7 @@ export function HudSettingsDrawer({
     setMaxConcurrency(String(bridgeStatus?.maxConcurrency ?? 3));
     setIncludeCloudBilling(Boolean(bridgeStatus?.includeCloudBilling));
     setTrayShowRemaining(bridgeStatus?.trayShowRemaining ?? true);
+    setAgyLoginNoBrowser(Boolean(bridgeStatus?.agyLoginNoBrowser));
     setSelectedAgyAccountId(bridgeStatus?.agyBindingConfirmed ? bridgeStatus.agyBoundAccountId ?? "" : "");
     setCloudSyncUrl(bridgeStatus?.cloudSyncUrl ?? "");
     setCloudSyncApiKey(bridgeStatus?.cloudSyncApiKey ?? "");
@@ -177,6 +181,7 @@ export function HudSettingsDrawer({
           maxConcurrency: parsedConcurrency,
           includeCloudBilling,
           trayShowRemaining,
+          agyLoginNoBrowser,
           cloudSyncUrl: cloudSyncUrl.trim(),
           ...(cloudSyncApiKey.trim() || !cloudSyncUrl.trim()
             ? { cloudSyncApiKey: cloudSyncApiKey.trim() } : {}),
@@ -429,6 +434,9 @@ export function HudSettingsDrawer({
                   <span>后台定时刷新</span>
                 </label>
               </div>
+              <p className="col-span-full text-[11px] text-[var(--qp-text-muted)]">
+                打开面板时自动核对 Antigravity 账号，收起后约每 5 分钟检查一次。检测到切号时更新新账号，其余时间按设定间隔刷新。
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-4 pt-0.5">
@@ -450,7 +458,21 @@ export function HudSettingsDrawer({
                 />
                 <span>状态栏显示余量</span>
               </label>
+              <label className="col-span-full flex items-center gap-2 text-[12px] text-[var(--qp-text-secondary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={agyLoginNoBrowser}
+                  onChange={(e) => setAgyLoginNoBrowser(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-cyan-500"
+                />
+                <span>官方 CLI 登录时仅复制链接（--no-browser），不自动打开浏览器</span>
+              </label>
             </div>
+            {agyLoginNoBrowser ? (
+              <p className="text-[11px] text-[var(--qp-text-muted)]">
+                开启后点击「切换 CLI」将自动复制官方登录链接，可粘贴到任意浏览器资料中确认并填回授权码。
+              </p>
+            ) : null}
           </section>
         ) : null}
 

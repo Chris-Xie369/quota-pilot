@@ -353,6 +353,25 @@ export async function applyBatchSyncToDatabase(
   const now = options?.now ?? new Date();
   const timeZone = options?.timeZone ?? getAppTimeZone();
   const normalizedKey = input.accountKey.trim().toLowerCase();
+  const agyOnly = input.source === "agy_cli";
+  if (agyOnly) {
+    const hint = input.account?.emailHint?.trim().toLowerCase();
+    if ((!options?.accountIdHint && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedKey)) ||
+        (hint && hint !== normalizedKey)) {
+      throw new Error("Antigravity 账号身份不一致");
+    }
+    if (!input.pools.length) throw new Error("Antigravity 额度为空");
+    for (const pool of input.pools) {
+      const valid = pool.poolKey === "ag_ai_credits"
+        ? pool.category === "credits" && pool.remainingValue !== undefined
+        : /^ag_(gemini|claude)(_weekly)?$/.test(pool.poolKey) &&
+          pool.category === "antigravity" && pool.percentage !== undefined;
+      if (!valid) throw new Error("Antigravity 只能更新自身额度和积分");
+    }
+    // A CLI refresh cannot supply billing data or establish a Google web login.
+    input = {...input, account: normalizedKey.includes("@") ? {emailHint:normalizedKey} : undefined,
+      syncError:null};
+  }
 
   await applyDueResets(db, now, timeZone);
 
@@ -365,6 +384,7 @@ export async function applyBatchSyncToDatabase(
           where: { id: options.accountIdHint },
           include: { pools: true },
         });
+        if (agyOnly && !existing) throw new Error("Antigravity 目标账号不存在");
       }
 
       if (!existing) {
@@ -379,15 +399,27 @@ export async function applyBatchSyncToDatabase(
           where: { accountKey: null },
           include: { pools: true },
         });
-        existing =
-          unboundAccounts.find(
-            (acc) =>
-              (acc.emailHint ?? "").trim().toLowerCase() === normalizedKey,
-          ) ?? null;
+        const matches = unboundAccounts.filter(
+          (acc) => acc.emailHint?.trim().toLowerCase() === normalizedKey,
+        );
+        if (agyOnly && matches.length > 1) throw new Error("Antigravity 邮箱匹配多个账号");
+        existing = matches[0] ?? null;
       }
 
-      const agyOnly = input.source === "agy_cli";
-      if (existing && options?.accountIdHint && normalizedKey.includes("@")) {
+      if (agyOnly && existing) {
+        const email = existing.accountKey?.includes("@") ? existing.accountKey : existing.emailHint;
+        // Only the local collector supplies an explicit target for reports without an email.
+        const expected = normalizedKey.includes("@")
+          ? email
+          : existing.accountKey || email || `account:${existing.id}`;
+        if (expected?.trim().toLowerCase() !== normalizedKey) {
+          throw new Error("Antigravity 目标账号不一致");
+        }
+        const savedPools = existing.pools;
+        if (input.pools.some(p => savedPools.some(q => q.poolKey === p.poolKey && q.category !== p.category))) {
+          throw new Error("Antigravity 额度类型冲突");
+        }
+      } else if (existing && options?.accountIdHint && normalizedKey.includes("@")) {
         const identity = existing.accountKey?.includes("@") ? existing.accountKey : existing.emailHint;
         if (identity?.includes("@") && identity.trim().toLowerCase() !== normalizedKey) {
           throw new Error("上报邮箱与目标账号不符，已停止写入");
@@ -453,7 +485,7 @@ export async function applyBatchSyncToDatabase(
           },
           include: { pools: true },
         });
-      } else {
+      } else if (!agyOnly) {
         await tx.account.update({
           where: { id: existing.id },
           data: {
@@ -484,11 +516,9 @@ export async function applyBatchSyncToDatabase(
             ...(input.account?.billingDay !== undefined
               ? { billingDay: input.account.billingDay }
               : {}),
-            ...(!agyOnly ? {
-              ...(input.syncStatus === "synced" ? { lastSyncedAt: now } : {}),
-              syncStatus: input.syncStatus,
-              lastSyncError: input.syncError ?? null,
-            } : {}),
+            ...(input.syncStatus === "synced" ? { lastSyncedAt: now } : {}),
+            syncStatus: input.syncStatus,
+            lastSyncError: input.syncError ?? null,
           },
         });
       }

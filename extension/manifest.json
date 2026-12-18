@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QuotaPilot Auto-Sync",
-  "version": "0.3.6",
+  "version": "0.3.9",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvqZeF5F/FAD18tfb8tj4cfAe9Naf25ZaNj0T1D83Ul9zAUqSJFt9xXjytTvVuFK669m1S6GyOqEpFqZ6bmJxR9177UW82/RN76B8T908XqP1fKYRiF8UlaqZIs41f+7qJDpVlEU8paQGDnZqZJP6CzmLkUXdgAFuDcWJk4wFkSBjcvVa7Bi2EjDl6Tg6CETz7UvT/DP6s6Lbrn5G1AefZIitLJM/LAO5l25z9EgZrLH0hYKyJXmUgDP68cwz2TxshurVgEtbxM2mc7RhNnfJd3JHmsR/cJ/GDI6YJWJ22bCxQI4vl/20tP+G1qmzvKlBuck/vG7rswcPyk+ElaMKgQIDAQAB",
   "description": "安全复用本地 Chrome 登录态，自动采集 Google Flow、Google One、Gemini 与 Cloud 额度并同步至 QuotaPilot。",
   "permissions": [
@@ -9,6 +9,7 @@
     "nativeMessaging",
     "alarms",
     "tabs",
+    "activeTab",
     "scripting"
   ],
   "host_permissions": [

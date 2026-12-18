@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::models::{
     AccountRenamePatch, AlertDismissInput, BackupPayload, BatchPoolInput, BatchSyncInput,
     DesktopConfigPatch, LocalAccount, LocalConfig, LocalPool, LocalSettings, LocalState,
-    PoolCalibrationPatch,
+    PoolCalibrationPatch, WindowBounds,
 };
 
 const DEFAULT_COLOR_CYCLE: [&str; 6] = [
@@ -27,6 +27,10 @@ struct LegacyCollectorConfig {
 
 pub struct AppStore {
     pub agy_polling: bool,
+    pub agy_login_busy: bool,
+    pub agy_login_url: Option<String>,
+    pub agy_last_probe: Option<std::time::Instant>,
+    pub agy_observed_email: Option<String>,
     pub agy_poll_error: Option<String>,
     pub data_dir: PathBuf,
     pub state: LocalState,
@@ -545,9 +549,25 @@ impl AppStore {
 
         let config = load_config_from_dir(&data_dir);
 
+        // A saved identity is evidence of a past reading, not of the current login.
+        if let (Some(id), Some(email)) = (state.agy_verified_id.take(), state.active_agy_email.take()) {
+            if let Some(account) = state.accounts.iter().find(|a| a.id == id) {
+                let last_read = account.pools.iter()
+                    .filter(|p| p.category == "antigravity" && p.last_updated_by == "api")
+                    .filter_map(|p| parse_rfc3339_utc(Some(&p.updated_at))).max();
+                if let Some(at) = last_read {
+                    state.agy_verified_history.entry(id).or_insert((email, at));
+                }
+            }
+        }
+
         let reset_count = apply_due_resets(&mut state, Utc::now());
         let store = Self {
             agy_polling: false,
+            agy_login_busy: false,
+            agy_login_url: None,
+            agy_last_probe: None,
+            agy_observed_email: None,
             agy_poll_error: None,
             data_dir,
             state,
@@ -921,10 +941,18 @@ impl AppStore {
             acc.sort_order = idx as i32;
         }
 
+        self.state.agy_verified_history.remove(account_id);
         if self.state.agy_verified_id.as_deref()==Some(account_id) { self.state.agy_verified_id=None; }
+        let mut config_changed = false;
         if self.config.agy_bound_account_id.as_deref() == Some(account_id) {
             self.config.agy_bound_account_id = None;
             self.config.agy_binding_confirmed = false;
+            config_changed = true;
+        }
+        if self.config.chrome_profile_bindings.remove(account_id).is_some() {
+            config_changed = true;
+        }
+        if config_changed {
             self.save_config_atomic()?;
         }
 
@@ -1070,6 +1098,12 @@ impl AppStore {
             next.agy_binding_confirmed = v.is_some();
             next.agy_bound_account_id = v;
         }
+        if let Some(v) = patch.selected_account_id {
+            next.selected_account_id = v;
+        }
+        if let Some(v) = patch.agy_login_no_browser {
+            next.agy_login_no_browser = v;
+        }
         if let Some(v) = patch.cloud_sync_url {
             next.cloud_sync_url = v;
         }
@@ -1078,6 +1112,48 @@ impl AppStore {
         }
 
         self.config = next.clamp();
+        self.save_config_atomic()?;
+        Ok(self.config.clone())
+    }
+
+    pub fn save_window_bounds(&mut self, bounds: WindowBounds) -> Result<()> {
+        let mut next = self.config.clone();
+        next.window_bounds = Some(bounds);
+        let clamped = next.clamp();
+        if self.config.window_bounds == clamped.window_bounds {
+            return Ok(());
+        }
+        self.config = clamped;
+        self.save_config_atomic()?;
+        Ok(())
+    }
+
+    pub fn set_account_chrome_profile(
+        &mut self,
+        account_id: &str,
+        profile_dir: Option<String>,
+    ) -> Result<LocalConfig> {
+        if !self.state.accounts.iter().any(|a| a.id == account_id) {
+            bail!("账号不存在: {}", account_id);
+        }
+        match profile_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(dir) => {
+                if !crate::accounts::is_valid_chrome_profile_dir(dir) {
+                    bail!("无效的 Chrome 个人资料目录: {}", dir);
+                }
+                self.config
+                    .chrome_profile_bindings
+                    .insert(account_id.to_string(), dir.to_string());
+            }
+            None => {
+                self.config.chrome_profile_bindings.remove(account_id);
+            }
+        }
+        self.config = self.config.clone().clamp();
         self.save_config_atomic()?;
         Ok(self.config.clone())
     }
@@ -1266,7 +1342,8 @@ pub(crate) fn apply_batch_sync_to_state(
     let agy_only = matches!(input.source.as_deref(), Some("statusline" | "stop_hook" | "agy_cli"));
     let account_idx = if let Some(idx) = found_idx {
         let acc = &mut state.accounts[idx];
-        if can_upgrade_key {
+        // Quota-only updates from other environments must preserve local account keys.
+        if can_upgrade_key && !(agy_only && input.account.is_none()) {
             acc.account_key = Some(normalized_key.clone());
         }
         if let Some(meta) = &input.account {
@@ -2106,5 +2183,78 @@ mod tests {
         let persisted: LocalState = serde_json::from_str(&raw_on_disk).unwrap();
         assert_eq!(persisted.accounts[0].pools[0].percentage, Some(100.0));
         assert_eq!(persisted.accounts[0].pools[0].last_updated_by, "auto_reset");
+    }
+
+    #[test]
+    fn test_save_window_bounds_and_selected_account_id_roundtrip() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        store
+            .save_window_bounds(WindowBounds {
+                x: 240,
+                y: 160,
+                width: 220, // should clamp up to 380
+                height: 200, // should clamp up to 360
+            })
+            .unwrap();
+        store
+            .update_config(DesktopConfigPatch {
+                selected_account_id: Some(Some("  acc-focus-1  ".to_string())),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let reloaded = AppStore::load_from_dir(dir.path()).unwrap();
+        assert_eq!(
+            reloaded.config.window_bounds,
+            Some(WindowBounds {
+                x: 240,
+                y: 160,
+                width: 380,
+                height: 360,
+            })
+        );
+        assert_eq!(
+            reloaded.config.selected_account_id.as_deref(),
+            Some("acc-focus-1")
+        );
+    }
+
+    #[test]
+    fn test_set_account_chrome_profile_and_cleanup_on_delete() {
+        let dir = tempdir().unwrap();
+        let mut store = AppStore::load_from_dir(dir.path()).unwrap();
+        let acc = sample_account("acc-chrome-1", vec![]);
+        store.state.accounts.push(acc);
+        store.save_atomic().unwrap();
+
+        assert!(store
+            .set_account_chrome_profile("acc-chrome-1", Some("Guest".to_string()))
+            .is_err());
+
+        let cfg = store
+            .set_account_chrome_profile("acc-chrome-1", Some("  Profile 2 ".to_string()))
+            .unwrap();
+        assert_eq!(
+            cfg.chrome_profile_bindings.get("acc-chrome-1").map(String::as_str),
+            Some("Profile 2")
+        );
+
+        let reloaded = AppStore::load_from_dir(dir.path()).unwrap();
+        assert_eq!(
+            reloaded
+                .config
+                .chrome_profile_bindings
+                .get("acc-chrome-1")
+                .map(String::as_str),
+            Some("Profile 2")
+        );
+
+        store.delete_account("acc-chrome-1").unwrap();
+        let after_delete = AppStore::load_from_dir(dir.path()).unwrap();
+        assert!(!after_delete
+            .config
+            .chrome_profile_bindings
+            .contains_key("acc-chrome-1"));
     }
 }

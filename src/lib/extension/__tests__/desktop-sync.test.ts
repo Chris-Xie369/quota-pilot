@@ -73,3 +73,90 @@ it("rejects ambiguous and non-account hints in automatic Chrome transfers", () =
     expect(()=>buildDesktopTransfer({...page,accountHints:hints})).toThrow();
   }
 });
+
+it("defaults desktop sync to passive-only without creating background tabs or alarms", async () => {
+  const storage = new Map<string, unknown>();
+  const alarmsCreated: string[] = [];
+  const alarmsCleared: string[] = [];
+  let messageListener: ((msg: { type: string; id?: number; ok?: boolean }) => void) | null = null;
+  const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+
+  (globalThis as { chrome: unknown }).chrome = {
+    storage: {
+      local: {
+        get: async (keys: string | string[]) => {
+          const list = Array.isArray(keys) ? keys : [keys];
+          return Object.fromEntries(list.map((k) => [k, storage.get(k)]));
+        },
+        set: async (obj: Record<string, unknown>) => {
+          Object.entries(obj).forEach(([k, v]) => storage.set(k, v));
+        },
+        getKeys: async () => [...storage.keys()],
+      },
+    },
+    alarms: {
+      create: async (name: string) => {
+        alarmsCreated.push(name);
+      },
+      clear: async (name: string) => {
+        alarmsCleared.push(name);
+      },
+      get: async (name: string) => (alarmsCreated.includes(name) ? { name } : null),
+      onAlarm: { addListener: () => {} },
+    },
+    runtime: {
+      id: "test-ext",
+      onStartup: { addListener: () => {} },
+      connectNative: () => ({
+        onMessage: {
+          addListener: (fn: typeof messageListener) => {
+            messageListener = fn;
+          },
+        },
+        onDisconnect: { addListener: () => {} },
+        postMessage: (msg: { id: number }) => {
+          queueMicrotask(() => messageListener?.({ type: "reply", id: msg.id, ok: true }));
+        },
+        disconnect: () => {},
+      }),
+    },
+  };
+
+  try {
+    const { initDesktopSync } = await import("../../../../extension/desktop-sync.js");
+    const visited: string[] = [];
+    const sync = initDesktopSync(async (source: string) => {
+      visited.push(source);
+      return null;
+    });
+
+    const enabled = await sync.command("enable");
+    expect(enabled).toMatchObject({ ok: true, enabled: true, autoTabs: false });
+    expect(alarmsCreated).toEqual([]);
+    expect(visited).toEqual([]);
+
+    // Host-initiated refresh in passive-only default must NOT open background tabs
+    messageListener?.({ type: "refresh" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(visited).toEqual([]);
+
+    // Opting in enables hourly alarm and allows host refresh to visit tabs
+    const optedIn = await sync.command("enable_auto_tabs");
+    expect(optedIn).toMatchObject({ ok: true, enabled: true, autoTabs: true });
+    expect(alarmsCreated).toEqual(["qp-desktop-hourly"]);
+
+    messageListener?.({ type: "refresh" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(visited.length).toBeGreaterThan(0);
+
+    const optedOut = await sync.command("disable_auto_tabs");
+    expect(optedOut).toMatchObject({ ok: true, enabled: true, autoTabs: false });
+    expect(alarmsCleared).toContain("qp-desktop-hourly");
+  } finally {
+    if (prevChrome === undefined) {
+      delete (globalThis as { chrome?: unknown }).chrome;
+    } else {
+      (globalThis as { chrome?: unknown }).chrome = prevChrome;
+    }
+  }
+});

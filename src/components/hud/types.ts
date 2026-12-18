@@ -1,4 +1,8 @@
-import { isRealPoolSource, type AccountRingMetrics } from "@/lib/quota/hud-metrics";
+import {
+  computeAccountRingMetrics,
+  isRealPoolSource,
+  type AccountRingMetrics,
+} from "@/lib/quota/hud-metrics";
 import { comparePoolDisplayOrder } from "@/lib/quota/pace";
 import { formatCurrency } from "@/lib/utils";
 import { subscriptionDue } from "@/lib/quota/alerts";
@@ -14,13 +18,26 @@ import type {
 export type HudFilterMode = "all" | "gemini" | "agy" | "benefits";
 export type HudThemeMode = "dark" | "light" | "system";
 
+export interface ChromeProfileOption {
+  directory: string;
+  displayName: string;
+  email?: string | null;
+}
+
 export interface DesktopBridgeStatus {
   chromeNotices?: Record<string, string>;
   verifiedGoogleIds?: string[];
   agyVerifiedId?: string | null;
+  /** Verification history never selects the local client. */
+  agyVerifiedIds?: string[];
+  agyCheckedAt?: Record<string, string>;
   agyPolling?: boolean;
+  agyLoginBusy?: boolean;
+  agyLoginNoBrowser?: boolean;
+  agyLoginUrl?: string | null;
   agyPollError?: string | null;
   chromeConnected?: boolean;
+  chromeProfileBindings?: Record<string, string>;
   lastGeminiWebId?: string | null;
   collectorBusy?: boolean;
   collectorError?: string | null;
@@ -85,6 +102,8 @@ export interface DesktopConfigPatch {
   includeCloudBilling?: boolean;
   trayShowRemaining?: boolean;
   agyBoundAccountId?: string | null;
+  selectedAccountId?: string | null;
+  agyLoginNoBrowser?: boolean;
   cloudSyncUrl?: string;
   cloudSyncApiKey?: string;
 }
@@ -125,6 +144,21 @@ export interface HudHostAdapter {
   onCleanupManualPools?: () => Promise<{ removedCount?: number } | void> | void;
   onDismissAlert?: (alert: AlertItem) => Promise<void> | void;
   onTogglePin?: () => Promise<void> | void;
+  onMinimizeWindow?: () => Promise<void> | void;
+  onCloseToTray?: () => Promise<void> | void;
+  onStartWindowDrag?: () => Promise<void> | void;
+  onSelectAccount?: (accountId: string) => Promise<void> | void;
+  onTriggerAgyLogin?: (
+    targetEmail?: string | null,
+    accountId?: string | null,
+  ) => Promise<void> | void;
+  onSubmitAgyLoginCode?: (code: string) => Promise<void> | void;
+  onCancelAgyLogin?: () => Promise<void> | void;
+  onListChromeProfiles?: () => Promise<ChromeProfileOption[]>;
+  onSetAccountChromeProfile?: (
+    accountId: string,
+    profileDir: string | null,
+  ) => Promise<void> | void;
   onChangeTheme?: (theme: HudThemeMode) => Promise<void> | void;
   onInstallAgyHooks?: (forceReplace?: boolean) => Promise<void> | void;
   onUninstallAgyHooks?: () => Promise<void> | void;
@@ -172,34 +206,34 @@ export interface HudThemeTokens {
 }
 
 const DARK_COCKPIT_TOKENS: HudThemeTokens = {
-  bg: "#0D1119",
-  surface: "#131924",
-  surface2: "#192130",
-  chrome: "#0A0D14",
+  bg: "#0F131A",
+  surface: "#161B24",
+  surface2: "#1D2431",
+  chrome: "#0C1017",
   accent: "#06B6D4",
-  accentSoft: "rgba(6, 182, 212, 0.16)",
-  border: "rgba(148, 163, 184, 0.14)",
-  borderStrong: "rgba(148, 163, 184, 0.28)",
+  accentSoft: "rgba(6, 182, 212, 0.14)",
+  border: "rgba(148, 163, 184, 0.12)",
+  borderStrong: "rgba(148, 163, 184, 0.24)",
   text: "#F1F5F9",
   textSecondary: "#CBD5E1",
   textMuted: "#94A3B8",
-  track: "rgba(148, 163, 184, 0.16)",
+  track: "rgba(148, 163, 184, 0.15)",
   tick: "#FFFFFF",
 };
 
 const LIGHT_COCKPIT_TOKENS: HudThemeTokens = {
-  bg: "#F6F8FB",
+  bg: "#F5F7FA",
   surface: "#FFFFFF",
-  surface2: "#EEF2F7",
-  chrome: "#EFF3F8",
+  surface2: "#EEF2F6",
+  chrome: "#F0F3F7",
   accent: "#0891B2",
-  accentSoft: "rgba(8, 145, 178, 0.12)",
-  border: "rgba(15, 23, 42, 0.10)",
-  borderStrong: "rgba(15, 23, 42, 0.22)",
+  accentSoft: "rgba(8, 145, 178, 0.11)",
+  border: "rgba(15, 23, 42, 0.08)",
+  borderStrong: "rgba(15, 23, 42, 0.18)",
   text: "#0F172A",
   textSecondary: "#334155",
   textMuted: "#64748B",
-  track: "rgba(15, 23, 42, 0.10)",
+  track: "rgba(15, 23, 42, 0.09)",
   tick: "#0F172A",
 };
 
@@ -381,11 +415,169 @@ function normalizeIdentityEmail(value: string | null | undefined): string {
 }
 
 export function hasVerifiedSource(account: AccountDto, bridge?: DesktopBridgeStatus): boolean {
-  if (bridge?.agyVerifiedId === account.id) return true;
+  if (bridge?.agyVerifiedId === account.id || bridge?.agyVerifiedIds?.includes(account.id)) return true;
   if (account.syncStatus === "needs_login") return false;
   if (bridge?.verifiedGoogleIds) return bridge.verifiedGoogleIds.includes(account.id);
   return account.syncStatus === "synced" && !!account.lastSyncedAt &&
     !!(account.accountKey?.includes("@") || account.emailHint?.includes("@"));
+}
+
+export type AccountConnectionState = "cli_live" | "synced" | "needs_login" | "pending";
+
+export function getAccountConnectionState(
+  account: AccountDto,
+  bridge?: DesktopBridgeStatus,
+): { state: AccountConnectionState; label: string } {
+  if (bridge?.agyVerifiedId === account.id) {
+    return { state: "cli_live", label: "本机 CLI" };
+  }
+  if (account.syncStatus === "needs_login") {
+    return { state: "needs_login", label: "需重登" };
+  }
+  if (hasVerifiedSource(account, bridge)) {
+    return { state: "synced", label: "已同步" };
+  }
+  return { state: "pending", label: "待同步" };
+}
+
+export function sortAccountsForSwitcher(
+  accounts: AccountDto[],
+  bridge?: DesktopBridgeStatus,
+): AccountDto[] {
+  const rank = (account: AccountDto): number => {
+    if (bridge?.agyVerifiedId === account.id) return 0;
+    if (hasVerifiedSource(account, bridge)) return 1;
+    if (account.syncStatus === "needs_login") return 2;
+    return 3;
+  };
+  return accounts
+    .slice()
+    .sort((a, b) => rank(a) - rank(b) || a.sortOrder - b.sortOrder);
+}
+
+export function resolveActiveAccountId(params: {
+  accounts: AccountDto[];
+  selectedId: string | null;
+  prevAgyVerifiedId: string | null;
+  bridge?: DesktopBridgeStatus;
+}): string | null {
+  const { accounts, selectedId, prevAgyVerifiedId, bridge } = params;
+  if (accounts.length === 0) return null;
+
+  const hasId = (id: string | null | undefined): id is string =>
+    Boolean(id && accounts.some((a) => a.id === id));
+
+  const nextAgyId = bridge?.agyVerifiedId ?? null;
+  if (nextAgyId && nextAgyId !== prevAgyVerifiedId && hasId(nextAgyId)) {
+    return nextAgyId;
+  }
+
+  if (hasId(selectedId)) {
+    return selectedId;
+  }
+
+  if (hasId(nextAgyId)) {
+    return nextAgyId;
+  }
+
+  if (hasId(bridge?.lastGeminiWebId)) {
+    return bridge!.lastGeminiWebId!;
+  }
+
+  return sortAccountsForSwitcher(accounts, bridge)[0]?.id ?? null;
+}
+
+export function resolveAgDisplayAccount(params: {
+  selectedAccount: AccountDto;
+  agyLiveAccount: AccountDto | null;
+  viewMode: "live" | "selected";
+}): { account: AccountDto; isLive: boolean; canToggle: boolean } {
+  const { selectedAccount, agyLiveAccount, viewMode } = params;
+  const canToggle = Boolean(
+    agyLiveAccount && agyLiveAccount.id !== selectedAccount.id,
+  );
+  if (agyLiveAccount && (viewMode === "live" || !canToggle)) {
+    return { account: agyLiveAccount, isLive: true, canToggle };
+  }
+  return { account: selectedAccount, isLive: false, canToggle };
+}
+
+export function resolveAgyActionLabel(params: {
+  isCurrentCli: boolean;
+  hasHistory: boolean;
+}): "切换 CLI" | "登录 CLI" | null {
+  if (params.isCurrentCli) return null;
+  return params.hasHistory ? "切换 CLI" : "登录 CLI";
+}
+
+function getAccountAgMetrics(
+  account: AccountDto,
+  now: Date,
+): { bottleneckPct: number; agAutoReset: boolean } | null {
+  const agPools = filterAccountPoolsForHudTab(account.pools, "agy");
+  if (agPools.length === 0) return null;
+  const metrics = computeAccountRingMetrics({ ...account, pools: agPools }, now);
+  const agAutoReset = agPools.some((pool) => pool.lastUpdatedBy === "auto_reset");
+  return {
+    bottleneckPct: metrics.bottleneckPct,
+    agAutoReset,
+  };
+}
+
+export function resolveRecommendedSpareAccountId(
+  accounts: AccountDto[],
+  bridge?: DesktopBridgeStatus,
+  now: Date = new Date(),
+): string | null {
+  const cliAccount = accounts.find((acc) => bridge?.agyVerifiedId === acc.id);
+  if (!cliAccount) return null;
+  const cliMetrics = getAccountAgMetrics(cliAccount, now);
+  if (!cliMetrics || cliMetrics.bottleneckPct >= 40) return null;
+
+  let bestId: string | null = null;
+  let bestPct = -1;
+  for (const acc of accounts) {
+    if (acc.id === cliAccount.id || acc.syncStatus === "needs_login") continue;
+    const m = getAccountAgMetrics(acc, now);
+    if (
+      !m ||
+      m.bottleneckPct < 50 ||
+      m.bottleneckPct <= cliMetrics.bottleneckPct
+    ) {
+      continue;
+    }
+    if (m.bottleneckPct > bestPct) {
+      bestPct = m.bottleneckPct;
+      bestId = acc.id;
+    }
+  }
+  return bestId;
+}
+
+export function getAccountSwitcherSummary(
+  account: AccountDto,
+  bridge?: DesktopBridgeStatus,
+  now: Date = new Date(),
+  recommendedSpareId?: string | null,
+): {
+  bottleneckPct: number | null;
+  agAutoReset: boolean;
+  isRecommended: boolean;
+} {
+  const corePools = filterAccountPoolsForHudTab(account.pools, "all");
+  const agPools = filterAccountPoolsForHudTab(account.pools, "agy");
+  const metrics =
+    corePools.length > 0
+      ? computeAccountRingMetrics({ ...account, pools: corePools }, now)
+      : null;
+  const agAutoReset = agPools.some((pool) => pool.lastUpdatedBy === "auto_reset");
+  const targetRecommended =
+    recommendedSpareId !== undefined ? recommendedSpareId : null;
+  return {
+    bottleneckPct: metrics ? metrics.bottleneckPct : null,
+    agAutoReset,
+    isRecommended: Boolean(targetRecommended && targetRecommended === account.id),
+  };
 }
 
 export function resolveClientAccounts(

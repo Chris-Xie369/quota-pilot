@@ -5,12 +5,14 @@ import { observedSlot, refreshTargets } from "./profile-refresh.js";
 const ALARM = "qp-desktop-hourly";
 const HOST = "app.quotapilot.desktop";
 const FLAG = "qpDesktopEnabled";
+const AUTO_TABS_FLAG = "qpDesktopAutoTabs";
 const STATUS = "qpDesktopMessage";
 
 export function initDesktopSync(visit) {
   let port, running = false, sequence = 0;
   const pending = new Map();
   const enabled = async () => !!(await chrome.storage.local.get(FLAG))[FLAG];
+  const autoTabsEnabled = async () => !!(await chrome.storage.local.get(AUTO_TABS_FLAG))[AUTO_TABS_FLAG];
   const status = message => chrome.storage.local.set({ [STATUS]: message });
 
   function send(message) {
@@ -19,7 +21,13 @@ export function initDesktopSync(visit) {
         const channel = chrome.runtime.connectNative(HOST);
         port = channel;
         channel.onMessage.addListener(reply => {
-          if (reply.type === "refresh") { void refresh(); return; }
+          if (reply.type === "refresh") {
+            void autoTabsEnabled().then(allow => {
+              if (allow) void refresh();
+              else void status("无感同步中：打开 Google 页面时自动回传（已关闭自动开页）");
+            });
+            return;
+          }
           pending.get(reply.id)?.(reply);
         });
         channel.onDisconnect.addListener(() => {
@@ -54,7 +62,7 @@ export function initDesktopSync(visit) {
         const previous = (await chrome.storage.local.get(key))[key];
         if (previous !== observed.email) {
           await chrome.storage.local.set({[key]:observed.email});
-          if (!running) void refresh();
+          if (!running && await autoTabsEnabled()) void refresh();
         }
       }
     }
@@ -138,18 +146,52 @@ export function initDesktopSync(visit) {
     if (action === "enable") {
       await send({type:"ping"});
       await chrome.storage.local.set({[FLAG]:true});
-      await chrome.alarms.create(ALARM,{periodInMinutes:60});
+      if (await autoTabsEnabled()) {
+        await chrome.alarms.create(ALARM,{periodInMinutes:60});
+        void refresh();
+      } else {
+        await chrome.alarms.clear(ALARM);
+        await status("已开启无感同步（仅顺手捕获，不自动开页）");
+      }
     }
-    if (action === "enable" || action === "refresh") void refresh();
-    const data = await chrome.storage.local.get([FLAG,STATUS]);
-    return {ok:true, enabled:!!data[FLAG], message:data[STATUS] || "无需密钥。先在桌面端点 ＋ → 连接 Chrome。"};
+    if (action === "enable_auto_tabs") {
+      await chrome.storage.local.set({[AUTO_TABS_FLAG]:true});
+      if (await enabled()) {
+        await chrome.alarms.create(ALARM,{periodInMinutes:60});
+        await status("已开启每小时后台开标签页刷新");
+      } else {
+        await status("已允许自动开标签页，启用同步后生效");
+      }
+    }
+    if (action === "disable_auto_tabs") {
+      await chrome.storage.local.set({[AUTO_TABS_FLAG]:false});
+      await chrome.alarms.clear(ALARM);
+      if (await enabled()) {
+        await status("已关闭自动开页（仅顺手捕获已访问的 Google 页面）");
+      }
+    }
+    if (action === "refresh") void refresh();
+    const data = await chrome.storage.local.get([FLAG,AUTO_TABS_FLAG,STATUS]);
+    return {ok:true, enabled:!!data[FLAG], autoTabs:!!data[AUTO_TABS_FLAG], message:data[STATUS] || "无需密钥。先在桌面端点 ＋ → 连接 Chrome。"};
   }
 
-  chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === ALARM) void refresh(); });
-  chrome.runtime.onStartup.addListener(() => { void refresh(); });
+  chrome.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name === ALARM) {
+      void autoTabsEnabled().then(allow => { if (allow) void refresh(); });
+    }
+  });
+  chrome.runtime.onStartup.addListener(() => {
+    void Promise.all([enabled(), autoTabsEnabled()]).then(([on, allow]) => {
+      if (on && allow) void refresh();
+    });
+  });
   void enabled().then(async on => {
     if (!on) return;
-    if (!await chrome.alarms.get(ALARM)) await chrome.alarms.create(ALARM,{periodInMinutes:60});
+    if (await autoTabsEnabled()) {
+      if (!await chrome.alarms.get(ALARM)) await chrome.alarms.create(ALARM,{periodInMinutes:60});
+    } else {
+      await chrome.alarms.clear(ALARM);
+    }
     await send({type:"ping"});
   }).catch(err => status(err.message));
   return {capture,command};

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Antigravity 账号比对 · QuotaPilot</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#172945;font:15px/1.7 'Microsoft YaHei',sans-serif}
+main{margin:auto;max-width:990px;padding:clamp(16px,5vw,56px) 20px}header,.bar{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header{justify-content:space-between;color:#00695d;font-weight:bold}h1{font-size:clamp(24px,4vw,34px);margin:24px 0 8px}
+p{margin:4px 0;color:#455a74}.bar{margin:24px 0 16px}#rows{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(266px,100%),1fr))}
+fieldset{min-width:0;margin:0;border:1px solid #ccd6e4;border-radius:14px;padding:16px 20px 22px;background:white}
+legend{font-weight:bold;color:#26549b;padding:0 7px}fieldset label{display:block;margin-top:10px;font-weight:bold}
+select,button,input{font:inherit;color:inherit}select,button,input::file-selector-button{border-radius:8px;border:1px solid #bdcada;background:white;padding:8px 12px;min-height:42px}
+fieldset select,input[type=file]{display:block;width:100%;margin-top:6px;font-size:14px;font-weight:normal}input::file-selector-button{background:#eff4fb;color:#26549b;cursor:pointer}
+input[type=checkbox]{accent-color:#00766a;width:18px;height:18px;vertical-align:middle}button{font-weight:bold;cursor:pointer}button[type=submit]{color:white;background:#00695d;border-color:#00695d;padding-inline:26px}
+#result{background:#e6edf8;padding:18px;border-radius:10px;white-space:pre-line}#result.warn{background:#fff0dc;color:#854209}#result.ready{background:#ddf4ed;color:#14584d}
+small{display:block;color:#516680;margin-top:16px}[hidden]{display:none!important}
+</style>
+<main>
+<header><span>QuotaPilot · 额度领航</span><span>离线检查 · 文件留在本机</span></header>
+<h1>两个账号能分别查到额度吗？</h1>
+<p>例如，电脑 1 的 Antigravity 登录 A，电脑 2 登录 B。也可以试同一台电脑的两个已有 Windows 用户。</p>
+<p>分别在各自的 Windows 用户下运行 agy-local-check.exe，输入 YES 后选取生成的 JSON 报告。仅在同一个浏览器里添加邮箱不算独立登录。</p>
+<form autocomplete="off">
+<div class="bar"><label>来源数量 <select id="count"><option value="2">2 个</option><option value="3">3 个</option></select></label>
+<label><input type="checkbox" id="later"> 同时比对后来的报告</label></div>
+<div id="rows"></div>
+<template><fieldset><legend></legend>
+<label>首次报告<input type="file" accept=".json" required></label>
+<label class="review">同一来源的复查报告<input type="file" accept=".json" required></label>
+<label class="review">两次之间发生了什么？<select>
+<option value="">未重启或不确定</option><option value="silent">重启后无需重新登录 Google</option>
+<option value="manual">需要重新登录或手动解锁</option></select></label>
+</fieldset></template>
+<div class="bar"><button type="submit">开始比对</button><button type="reset">清空选择</button></div>
+</form>
+<div id="result" role="status"></div>
+<small>页面不联网、不保存报告，也不会改变面板绑定。报告含可关联账号的指纹，请勿公开。比对只检查报告内容，不能证明文件真实或后台持续在线。</small>
+</main>
+<script>/* BUNDLE */</script>
+</html>

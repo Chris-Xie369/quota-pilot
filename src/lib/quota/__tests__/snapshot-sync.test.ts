@@ -32,6 +32,85 @@ describe("independent Antigravity sources", () => {
     expect(google.percentage).toBe(81);
   });
 
+  it("preserves B's last zero when B is offline and C reports again", async () => {
+    const rows = ["a","b","c"].map(id => makeAccountRow({
+      id:randomUUID(),accountKey:id+"@example.org",emailHint:id+"@example.org",
+    }));
+    const {db,accounts,pools} = createInMemoryPrisma({accounts:rows,pools:[]});
+    for (const [id,fraction] of [["c",0.9],["b",0],["b",0],["a",0.2],["b",null],["c",0.4]] as const) {
+      const email = id+"@example.org";
+      const status = fraction === null ? "Signed out" : login(email);
+      const read = () => verifiedAgyBatch(status,report(fraction ?? 1),status,email);
+      if (fraction === null) expect(read).toThrow();
+      else await applyBatchSyncToDatabase(read(),{db});
+    }
+    expect(accounts).toHaveLength(3);
+    expect(pools).toHaveLength(3);
+    expect(rows.map(a => pools.find(p => p.accountId === a.id)?.percentage)).toEqual([20,0,40]);
+  });
+
+  it("rejects a Gemini pool even inside an otherwise valid AG batch", async () => {
+    const email = "b@example.org";
+    const row = makeAccountRow({accountKey:email,emailHint:email});
+    const {db,pools} = createInMemoryPrisma({accounts:[row],pools:[]});
+    const batch = verifiedAgyBatch(login(email),report(1),login(email),email);
+    await expect(applyBatchSyncToDatabase({...batch, pools:[...batch.pools,
+      {poolKey:"gemini_web", category:"gemini", percentage:0}]}, {db})).rejects.toThrow();
+    expect(pools).toEqual([]);
+  });
+
+  it("keeps Gemini, subscription and login independent of AG reports", async () => {
+    const email = "b@example.org";
+    const row = makeAccountRow({accountKey:email, emailHint:email, planTier:"AI Pro",
+      monthlyCost:12, billingDay:9, syncStatus:"needs_login", lastSyncError:"expired"});
+    const web = makePoolRow({accountId:row.id, poolKey:"gemini_web", category:"gemini", percentage:81});
+    const {db, accounts, pools} = createInMemoryPrisma({accounts:[row], pools:[web]});
+    const batch = verifiedAgyBatch(login(email), report(0), login(email), email);
+    const oldWeb = structuredClone(web);
+    await applyBatchSyncToDatabase({...batch, account:{...batch.account,
+      planTier:"Custom", monthlyCost:1, billingDay:1}}, {db});
+    expect(accounts[0]).toMatchObject({planTier:"AI Pro", monthlyCost:12,
+      billingDay:9, syncStatus:"needs_login", lastSyncError:"expired"});
+    expect(pools.find(p => p.poolKey === "ag_gemini")?.percentage).toBe(0);
+    expect(web).toEqual(oldWeb);
+  });
+
+  it("rejects conflicting identity before writing", async () => {
+    const email = "b@example.org";
+    const row = makeAccountRow({accountKey:email, emailHint:email});
+    const {db, accounts, pools} = createInMemoryPrisma({accounts:[row], pools:[]});
+    const batch = verifiedAgyBatch(login(email), report(1), login(email), email);
+    const original = structuredClone(accounts);
+    await expect(applyBatchSyncToDatabase({...batch, account:{emailHint:"a@example.org"}}, {db})).rejects.toThrow();
+    expect(accounts).toEqual(original);
+    expect(pools).toEqual([]);
+  });
+
+  it("allows a local manual target without email only with the matching selected ID", async () => {
+    const row = {...makeAccountRow({}), accountKey: null, emailHint: null};
+    const {db, pools} = createInMemoryPrisma({accounts: [row], pools: []});
+    const batch = {
+      ...verifiedAgyBatch(login("a@example.org"), report(0), login("a@example.org")),
+      accountKey: `account:${row.id}`, account: undefined,
+    };
+    await expect(applyBatchSyncToDatabase(batch, {db})).rejects.toThrow();
+    await expect(applyBatchSyncToDatabase(batch, {db, accountIdHint: randomUUID()})).rejects.toThrow();
+    expect(pools).toHaveLength(0);
+    await applyBatchSyncToDatabase(batch, {db, accountIdHint: row.id});
+    expect(pools).toMatchObject([{accountId: row.id, percentage: 0}]);
+  });
+
+  it("refuses ambiguous email matches without choosing the first card", async () => {
+    const email = "b@example.org";
+    const rows = [0, 1].map(() => ({
+      ...makeAccountRow({id: randomUUID(), emailHint: email}), accountKey: null,
+    }));
+    const {db, pools} = createInMemoryPrisma({accounts: rows, pools: []});
+    const batch = verifiedAgyBatch(login(email), report(1), login(email));
+    await expect(applyBatchSyncToDatabase(batch, {db})).rejects.toThrow();
+    expect(pools).toHaveLength(0);
+  });
+
   it("rejects switched accounts, wrong bindings, signed out or empty responses", () => {
     const a=login("a@example.org"), b=login("b@example.org");
     expect(()=>verifiedAgyBatch(a,report(1),b)).toThrow();
