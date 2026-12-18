@@ -24,7 +24,23 @@ export interface ChromeProfileOption {
   email?: string | null;
 }
 
+export interface AppUpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  latestVersion?: string | null;
+  notes?: string | null;
+  publishedAt?: string | null;
+}
+
+export interface AppUpdateProgress {
+  stage: "downloading" | "installing" | "restarting";
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent?: number | null;
+}
+
 export interface DesktopBridgeStatus {
+  appVersion?: string | null;
   chromeNotices?: Record<string, string>;
   verifiedGoogleIds?: string[];
   agyVerifiedId?: string | null;
@@ -169,6 +185,11 @@ export interface HudHostAdapter {
   onPullCloudNow?: () => Promise<void> | void;
   onExportBackup?: () => Promise<string | void> | void;
   onImportBackup?: (rawJson: string) => Promise<void> | void;
+  appUpdate?: AppUpdateInfo | null;
+  appUpdateProgress?: AppUpdateProgress | null;
+  onCheckAppUpdate?: () => Promise<AppUpdateInfo | null>;
+  onInstallAppUpdate?: () => Promise<void>;
+  onDismissAppUpdate?: () => void;
   onLock?: () => Promise<void> | void;
 }
 

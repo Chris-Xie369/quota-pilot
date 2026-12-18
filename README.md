@@ -73,7 +73,11 @@ pnpm --dir desktop tauri build --bundles nsis
 
 - **Windows 安装与本地打包说明**：运行构建产物中的 `.msi` 或 `.exe` 安装程序即可使用，启动后常驻系统托盘，按 `Alt+Q` 呼出/收起面板。若本机受限网络下载 GitHub WiX Toolset（`wix314-binaries.zip`）超时，可使用 `pnpm --dir desktop tauri build --bundles nsis` 仅生成 NSIS `.exe` 安装包；若本地仍需打包 `.msi`，可提前预置 WiX 3.14 到 `%LOCALAPPDATA%\tauri\WixTools314`（GitHub Actions `windows-latest` 会同时构建 `.msi` 与 NSIS `.exe`）。
 - **macOS 安装**：打开 `.dmg` 并将 `QuotaPilot.app` 拖入「应用程序」，启动后常驻顶部菜单栏，按 `Option+Q` 呼出/收起面板。
-- **跨平台自动发布 CI**：仓库内置 [`.github/workflows/desktop-release.yml`](./.github/workflows/desktop-release.yml)，推送 `v*` 标签或手动触发 `workflow_dispatch` 时自动在 `windows-latest` 与 `macos-latest`（`universal-apple-darwin`）完成测试并上传 `.msi`、`.exe`、`.dmg` 安装包。
+- **跨平台自动发布 CI**：仓库内置 [`.github/workflows/desktop-release.yml`](./.github/workflows/desktop-release.yml)，推送 `v*` 标签或手动触发 `workflow_dispatch` 时自动在 `windows-latest` 与 `macos-latest`（`universal-apple-darwin`）完成测试并发布安装包。
+- **桌面端在线自动更新（GitHub Releases + 签名密钥）**：
+  - `v0.2.7` 起内置 Tauri 官方 `tauri-plugin-updater`，启动约 8 秒后静默检查 `releases/latest/download/latest.json`，设置抽屉底部亦提供「检查更新」与「一键更新」。
+  - 维护者发布前只需在仓库 GitHub Settings → Secrets and variables → Actions 中配置签名私钥 `TAURI_SIGNING_PRIVATE_KEY`（由 `pnpm --dir desktop exec tauri signer generate` 生成；若设置了私钥密码则同步配 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），后续推送 `v*` 标签即可自动发布 Release 与签名更新清单 `latest.json`。
+  - 配套 Chrome 扩展仍受浏览器沙箱限制，仅在扩展本身升级时需在 `chrome://extensions/` 手动点击一次「重新加载」。
 
 ---
 

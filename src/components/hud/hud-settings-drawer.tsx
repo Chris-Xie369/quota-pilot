@@ -886,6 +886,77 @@ export function HudSettingsDrawer({
           </section>
         ) : null}
 
+        {/* App Version & Online Update (Desktop) */}
+        {isDesktop && adapter.onCheckAppUpdate ? (
+          <section
+            className="space-y-2 rounded-xl border p-2.5"
+            style={{
+              backgroundColor: "var(--qp-surface)",
+              borderColor: "var(--qp-border)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold text-[var(--qp-text)]">
+                  版本与在线更新
+                </div>
+                <div className="text-[11px] text-[var(--qp-text-muted)]">
+                  当前版本 {bridgeStatus?.appVersion ? `v${bridgeStatus.appVersion}` : "桌面端"}
+                  {adapter.appUpdate?.available && adapter.appUpdate.latestVersion
+                    ? ` · 可更新至 v${adapter.appUpdate.latestVersion}`
+                    : ""}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busyAction !== null || Boolean(adapter.appUpdateProgress)}
+                  onClick={() =>
+                    void runAction("checkUpdate", async () => {
+                      const res = await adapter.onCheckAppUpdate?.();
+                      if (res?.available && res.latestVersion) {
+                        onNotify("info", `发现新版本 v${res.latestVersion}`);
+                      } else {
+                        onNotify("info", "当前已是最新版本");
+                      }
+                    })
+                  }
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2.5 text-[11px] font-medium text-[var(--qp-text)] hover:border-[var(--qp-accent)] cursor-pointer disabled:opacity-50",
+                    btnHeight,
+                  )}
+                  style={{
+                    backgroundColor: "var(--qp-surface-2)",
+                    borderColor: "var(--qp-border)",
+                  }}
+                >
+                  <RefreshCw className={cn("h-3 w-3", busyAction === "checkUpdate" && "animate-spin")} />
+                  <span>检查更新</span>
+                </button>
+
+                {adapter.appUpdate?.available && adapter.onInstallAppUpdate ? (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null || Boolean(adapter.appUpdateProgress)}
+                    onClick={() =>
+                      void runAction("installUpdate", async () => {
+                        await adapter.onInstallAppUpdate?.();
+                      })
+                    }
+                    className={cn(
+                      "rounded-md bg-[var(--qp-accent)] px-2.5 text-[11px] font-semibold text-slate-950 hover:opacity-90 cursor-pointer disabled:opacity-50",
+                      btnHeight,
+                    )}
+                  >
+                    立即更新至 v{adapter.appUpdate.latestVersion}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </section>
+        ) : null}
+
         {/* Data Cleanup, JSON Backup & Lock */}
         <section
           className="space-y-2 rounded-xl border p-2.5"

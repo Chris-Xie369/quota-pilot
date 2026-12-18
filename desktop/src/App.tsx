@@ -1,6 +1,8 @@
 import * as React from "react";
 import { RadarTelemetryHud } from "@/components/hud/radar-telemetry-hud";
 import type {
+  AppUpdateInfo,
+  AppUpdateProgress,
   HudHostAdapter,
   HudThemeMode,
   PoolCalibrationPatch,
@@ -24,6 +26,7 @@ import {
   importGooglePage,
   addManualPool,
   cancelCollector,
+  checkAppUpdate,
   listChromeEmails,
   openChromeSource,
   bindPendingAgyAccount,
@@ -37,11 +40,14 @@ import {
   hidePopover,
   importBackupJson,
   installAgyHooks,
+  installAppUpdate,
   listChromeProfiles,
   minimizeDesktopWindow,
   onAgyLoginUrl,
   onDesktopNotify,
   onStateUpdated,
+  onUpdateAvailable,
+  onUpdateProgress,
   pullCloudSnapshotNow,
   pushCloudSnapshotNow,
   refreshAccounts,
@@ -87,6 +93,7 @@ function createFallbackSnapshot(): HudBridgeSnapshot {
       cloudSyncApiKeySet: false,
     },
     bridgeStatus: {
+      appVersion: null,
       collectorBusy: false,
       collectorAvailable: false,
       refreshingAccountId: null,
@@ -201,6 +208,9 @@ export function App() {
   const [addRequest, setAddRequest] = React.useState(0);
   const [nativeToast, setNativeToast] =
     React.useState<DesktopNotifyPayload | null>(null);
+  const [appUpdate, setAppUpdate] = React.useState<AppUpdateInfo | null>(null);
+  const [appUpdateProgress, setAppUpdateProgress] =
+    React.useState<AppUpdateProgress | null>(null);
 
   const snapshotRef = React.useRef(snapshot);
   const pinnedRef = React.useRef(Boolean(snapshot.bridgeStatus.pinned));
@@ -223,6 +233,8 @@ export function App() {
     let unlistenState: (() => void) | undefined;
     let unlistenNotify: (() => void) | undefined;
     let unlistenLoginUrl: (() => void) | undefined;
+    let unlistenUpdateAvailable: (() => void) | undefined;
+    let unlistenUpdateProgress: (() => void) | undefined;
 
     void getHudSnapshot()
       .then((initial) => {
@@ -272,11 +284,37 @@ export function App() {
       }
     });
 
+    void onUpdateAvailable((info) => {
+      if (mounted && info.available) {
+        setAppUpdate(info);
+      }
+    }).then((unlisten) => {
+      if (mounted) {
+        unlistenUpdateAvailable = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+
+    void onUpdateProgress((progress) => {
+      if (mounted) {
+        setAppUpdateProgress(progress);
+      }
+    }).then((unlisten) => {
+      if (mounted) {
+        unlistenUpdateProgress = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+
     return () => {
       mounted = false;
       unlistenState?.();
       unlistenNotify?.();
       unlistenLoginUrl?.();
+      unlistenUpdateAvailable?.();
+      unlistenUpdateProgress?.();
     };
   }, [applySnapshot]);
 
@@ -565,8 +603,30 @@ export function App() {
         const next = await importBackupJson(rawJson);
         applySnapshot(next);
       },
+
+      appUpdate,
+      appUpdateProgress,
+
+      onCheckAppUpdate: async () => {
+        const info = await checkAppUpdate();
+        setAppUpdate(info?.available ? info : null);
+        return info;
+      },
+
+      onInstallAppUpdate: async () => {
+        try {
+          await installAppUpdate();
+        } catch (err) {
+          setAppUpdateProgress(null);
+          throw err;
+        }
+      },
+
+      onDismissAppUpdate: () => {
+        setAppUpdate(null);
+      },
     }),
-    [applySnapshot],
+    [applySnapshot, appUpdate, appUpdateProgress],
   );
 
   return (

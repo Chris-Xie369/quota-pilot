@@ -7,6 +7,7 @@ pub mod cloud_sync;
 pub mod models;
 pub mod store;
 pub mod tray;
+mod updater;
 pub mod window;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,6 +35,7 @@ pub struct AppState {
     pub window_initialized: Arc<AtomicBool>,
     pub bounds_save_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     pub agy_login: Arc<agy_poll::AgyLoginController>,
+    pub updater: Arc<updater::UpdaterRuntime>,
     pub last_shown_ms: Arc<AtomicU64>,
     pub last_blur_hidden_ms: Arc<AtomicU64>,
 }
@@ -95,6 +97,7 @@ pub(crate) fn build_snapshot(
         }
     }
     let bridge_status = DesktopBridgeStatus {
+        app_version: store.app_version.clone(),
         verified_google_ids: state.accounts.iter().filter(|a|{
             let Some(email)=a.account_key.as_deref().filter(|s|s.contains('@')).or(a.email_hint.as_deref()) else {return false};
             let prefix=format!("{}:",email.trim().to_ascii_lowercase());
@@ -560,6 +563,7 @@ pub fn run() {
             window::show_popover(app, None);
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -575,6 +579,7 @@ pub fn run() {
 
             let data_dir = resolve_data_dir();
             let mut store = AppStore::load_from_dir(&data_dir)?;
+            store.app_version = app.package_info().version.to_string();
             let inbox_tracker = agy_bridge::InboxTracker::new();
             let boot_inbox_changed = agy_bridge::ingest_inbox_on_boot(&mut store, &inbox_tracker);
             let initial_hotkey = store.config.hotkey.clone();
@@ -598,6 +603,7 @@ pub fn run() {
                 window_initialized: Arc::new(AtomicBool::new(false)),
                 bounds_save_tx: Some(bounds_save_tx),
                 agy_login: Arc::new(agy_poll::AgyLoginController::new()),
+                updater: Arc::new(updater::UpdaterRuntime::new()),
                 last_shown_ms: Arc::new(AtomicU64::new(0)),
                 last_blur_hidden_ms: Arc::new(AtomicU64::new(0)),
             });
@@ -630,6 +636,7 @@ pub fn run() {
             agy_bridge::spawn_inbox_watcher(app.handle().clone(), inbox_tracker);
             cdp_collector::spawn_background_scheduler(app.handle().clone());
             cloud_sync::CloudSyncWorker::spawn(app.handle().clone(), cloud_sync_rx);
+            updater::spawn_startup_update_check(app.handle().clone());
 
             if boot_inbox_changed
                 && !initial_state.accounts.is_empty()
@@ -722,6 +729,8 @@ pub fn run() {
             agy_bridge::get_agy_bridge_status,
             cloud_sync::push_cloud_snapshot_now,
             cloud_sync::pull_cloud_snapshot_now,
+            updater::check_app_update,
+            updater::install_app_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuotaPilot desktop application");

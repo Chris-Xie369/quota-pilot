@@ -26,6 +26,7 @@ struct LegacyCollectorConfig {
 }
 
 pub struct AppStore {
+    pub app_version: String,
     pub agy_polling: bool,
     pub agy_login_busy: bool,
     pub agy_login_url: Option<String>,
@@ -563,6 +564,7 @@ impl AppStore {
 
         let reset_count = apply_due_resets(&mut state, Utc::now());
         let store = Self {
+            app_version: "0.0.0-test".to_string(),
             agy_polling: false,
             agy_login_busy: false,
             agy_login_url: None,

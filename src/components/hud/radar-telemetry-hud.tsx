@@ -441,6 +441,79 @@ export function RadarTelemetryHud({
         onNotify={showToast}
       />
 
+      {!isWeb && (adapter.appUpdate?.available || adapter.appUpdateProgress) ? (
+        <div
+          role="status"
+          className={cn(
+            "shrink-0 border-b px-3 py-1.5 text-[11px]",
+            isDark
+              ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-200"
+              : "border-cyan-600/25 bg-cyan-500/10 text-cyan-900",
+          )}
+        >
+          {adapter.appUpdateProgress ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  {adapter.appUpdateProgress.stage === "downloading"
+                    ? `正在下载更新${adapter.appUpdateProgress.percent != null ? ` ${adapter.appUpdateProgress.percent}%` : ""}…`
+                    : adapter.appUpdateProgress.stage === "installing"
+                      ? "正在校验并安装更新…"
+                      : "正在重启应用…"}
+                </span>
+                {adapter.appUpdateProgress.percent != null ? (
+                  <span className="tabular-nums opacity-80">
+                    {adapter.appUpdateProgress.percent}%
+                  </span>
+                ) : null}
+              </div>
+              <div className="h-1 w-full overflow-hidden rounded-full bg-current/15">
+                <div
+                  className="h-full rounded-full bg-[var(--qp-accent)] transition-all duration-150"
+                  style={{
+                    width: `${adapter.appUpdateProgress.percent ?? 35}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium">
+                发现新版本 v{adapter.appUpdate?.latestVersion}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {adapter.onInstallAppUpdate ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void Promise.resolve(adapter.onInstallAppUpdate?.()).catch(
+                        (err) =>
+                          showToast(
+                            "error",
+                            err instanceof Error ? err.message : "在线更新失败",
+                          ),
+                      )
+                    }
+                    className="cursor-pointer rounded-md bg-[var(--qp-accent)] px-2 py-0.5 text-[11px] font-semibold text-slate-950 hover:opacity-90"
+                  >
+                    一键更新
+                  </button>
+                ) : null}
+                {adapter.onDismissAppUpdate ? (
+                  <button
+                    type="button"
+                    onClick={() => adapter.onDismissAppUpdate?.()}
+                    className="cursor-pointer rounded-md border border-current/25 px-2 py-0.5 text-[11px] opacity-85 hover:bg-white/10"
+                  >
+                    稍后
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
+
       {/* Focused Single-Account Body */}
       <main className="min-h-0 flex-1 overflow-y-auto">
         {!activeAccount ? (

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-desktop:
@@ -77,10 +77,29 @@ jobs:
       - name: Run Rust backend unit tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
-      - name: Build Tauri desktop installers
+      - name: Build and release Tauri desktop installers
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: QuotaPilot ${{ github.ref_name }}
+          releaseBody: "查看变更记录请访问仓库提交历史。桌面端已安装 v0.2.7+ 的用户可直接在应用内一键在线更新。"
+          releaseDraft: false
+          prerelease: false
+          uploadUpdaterJson: true
+          args: --config src-tauri/tauri.updater.conf.json ${{ matrix.tauri_args }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Build Tauri desktop installers (CI dry run)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: pnpm --dir desktop tauri build ${{ matrix.tauri_args }}
 
       - name: Upload installer artifacts
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: actions/upload-artifact@v4
         with:
           name: quotapilot-desktop-${{ matrix.platform }}

@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AccountRenamePatch,
+  AppUpdateInfo,
+  AppUpdateProgress,
   ChromeProfileOption,
   ManualPoolInput,
   DesktopBridgeStatus,
@@ -351,6 +353,34 @@ export async function onAgyLoginUrl(
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<{ url: string }>("qp://agy-login-url", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateInfo | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeTauri<AppUpdateInfo>("check_app_update");
+}
+
+export async function installAppUpdate(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeTauri<void>("install_app_update");
+}
+
+export async function onUpdateAvailable(
+  handler: (info: AppUpdateInfo) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<AppUpdateInfo>("qp://update-available", (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function onUpdateProgress(
+  handler: (progress: AppUpdateProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<AppUpdateProgress>("qp://update-progress", (event) => {
     handler(event.payload);
   });
 }

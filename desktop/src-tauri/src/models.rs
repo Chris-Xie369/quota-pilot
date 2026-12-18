@@ -355,6 +355,7 @@ impl LocalConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBridgeStatus {
+    pub app_version: String,
     pub verified_google_ids: Vec<String>,
     pub agy_verified_ids: Vec<String>,
     pub agy_checked_at: std::collections::HashMap<String, chrono::DateTime<Utc>>,
